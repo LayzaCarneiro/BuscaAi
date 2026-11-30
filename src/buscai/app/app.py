@@ -21,7 +21,12 @@ for _candidate_path in (str(_SRC_DIR), str(_APP_DIR)):
     if _candidate_path not in sys.path:
         sys.path.insert(0, _candidate_path)
 
-from buscai.app.service.agent_gateway import ask_agent, resolve_gateway_mode  # noqa: E402
+from buscai.app.service.agent_gateway import (  # noqa: E402
+    GatewayMode,
+    ask_agent,
+    inspect_gateway_status,
+    verify_admin_passcode,
+)
 from buscai.app.ui import components as c  # noqa: E402
 from buscai.app.ui.styles import GLOBAL_CSS  # noqa: E402
 
@@ -111,10 +116,12 @@ def init_state() -> None:
     ss.setdefault("filter_nonce", 0)
     ss.setdefault("result_page", 1)
     ss.setdefault("prefill_consumed", False)
+    ss.setdefault("mode_override", None)
+    ss.setdefault("admin_unlocked", False)
+    ss.setdefault("admin_error", None)
 
-    if "mode_label" not in ss:
-        _, mode_label = resolve_gateway_mode()
-        ss.mode_label = mode_label
+    status = inspect_gateway_status(mode_override=ss.mode_override)
+    ss.mode_label = status.mode_label
 
     prefill_query = st.query_params.get("q", "").strip()
     if prefill_query and not ss.prefill_consumed and not ss.messages:
@@ -149,11 +156,80 @@ def render_chrome_header(active_page: str) -> None:
     md(c.header(st.session_state.mode_label, active_page=active_page, has_results=has_res))
 
 
+def render_mode_switcher() -> None:
+    """Controle discreto no rodapé para alternar entre Mock/Demo e API Real."""
+    ss = st.session_state
+    status = inspect_gateway_status(mode_override=ss.mode_override)
+    is_demo = status.effective_mode == "demo"
+    exp_title = (
+        "⚙ Motor atual: Modo Demo (0 consumo de cota)"
+        if is_demo
+        else "⚙ Motor atual: Catálogo ao vivo (API Real)"
+    )
+
+    with st.container(key="painel_modo"):
+        with st.expander(exp_title, expanded=False):
+            can_switch_freely = status.default_mode in ("direct", "api") or bool(ss.admin_unlocked)
+
+            if can_switch_freely and status.live_credentials_ready:
+                live_code: GatewayMode = status.preferred_live_mode
+                mode_choices: list[GatewayMode] = ["demo", live_code]
+                labels = {
+                    "demo": "Modo Demo / Mock (não consome cota da API)",
+                    live_code: "Catálogo ao vivo (Gemini + eBay em tempo real)",
+                }
+                curr: GatewayMode = "demo" if status.effective_mode == "demo" else live_code
+                chosen = st.selectbox(
+                    "Modo de operação desta sessão",
+                    options=mode_choices,
+                    index=mode_choices.index(curr),
+                    format_func=lambda m: labels[m],
+                    key="sel_modo_motor",
+                )
+                if chosen != curr:
+                    ss.mode_override = chosen
+                    st.rerun()
+            elif status.default_mode == "demo" and status.live_credentials_ready and status.passcode_configured:
+                md(
+                    '<div class="mode-note">O link público está em <b>Modo Demo</b> para preservar a cota '
+                    "diária da API. Apresentadores podem ativar o catálogo real apenas nesta aba:</div>"
+                )
+                with st.form("form_admin_unlock", clear_on_submit=True):
+                    u_col1, u_col2 = st.columns([3, 1.3], vertical_alignment="bottom", gap="small")
+                    pwd = u_col1.text_input(
+                        "Senha de apresentador",
+                        type="password",
+                        placeholder="Informe BUSCAAI_ADMIN_PASSCODE",
+                    )
+                    unlock = u_col2.form_submit_button("Ativar API Real", use_container_width=True)
+                if unlock:
+                    if verify_admin_passcode(pwd):
+                        ss.admin_unlocked = True
+                        ss.admin_error = None
+                        ss.mode_override = status.preferred_live_mode
+                        st.rerun()
+                    else:
+                        ss.admin_error = "Senha incorreta."
+                if ss.admin_error:
+                    md(f'<div class="form-error">{ss.admin_error}</div>')
+            else:
+                md(
+                    '<div class="mode-note">Executando em <b>Modo Demo</b> (catálogo demonstrativo offline, '
+                    "zero consumo de cota). Para ligar a API Real globalmente, defina "
+                    "<code>BUSCAAI_UI_MODE=\"direct\"</code> e as chaves nos Secrets do servidor.</div>"
+                )
+
+
+def render_page_footer() -> None:
+    render_mode_switcher()
+    md(c.footer())
+
+
 # ---------- Tela: Home ----------
 def render_home() -> None:
     render_chrome_header("home")
     md(c.home_body())
-    md(c.footer())
+    render_page_footer()
 
 
 # ---------- Tela: Busca ----------
@@ -225,6 +301,7 @@ def process_pending() -> None:
         conversation_history=ss.llm_history,
         budget_brl=ss.pending_budget,
         profile_id=profile_arg,
+        mode_override=ss.mode_override,
     )
     ss.awaiting_agent = False
     ss.pending_user_text = ""
@@ -266,7 +343,7 @@ def process_pending() -> None:
 def render_search() -> None:
     render_chrome_header("busca")
     render_assistant()
-    md(c.footer())
+    render_page_footer()
     process_pending()
 
 
@@ -475,7 +552,7 @@ def render_results() -> None:
         if st.button("Ir para a busca"):
             reset_conversation()
             st.rerun()
-        md(c.footer())
+        render_page_footer()
         return
 
     applied_budget: Decimal | None = None
@@ -491,7 +568,7 @@ def render_results() -> None:
         render_filters(search_resp, applied_budget)
     with right:
         render_results_window(search_resp, sorted_groups)
-    md(c.footer())
+    render_page_footer()
 
 
 # ---------- Roteamento ----------

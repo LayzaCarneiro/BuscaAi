@@ -46,6 +46,11 @@ _KNOWN_BRANDS: tuple[str, ...] = (
     "JBL",
     "Anker",
     "Bose",
+    "Logitech",
+    "Keychron",
+    "DeLonghi",
+    "Breville",
+    "Canon",
 )
 
 _FEATURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -492,6 +497,108 @@ def _demo_catalog() -> dict[str, tuple[Candidate, ...]]:
                 details_loaded=True,
             ),
         ),
+        "espresso": (
+            Candidate(
+                item_id="demo-es-601",
+                source="demo_ebay",
+                title="DeLonghi Dedica Arte EC885M Manual Espresso Machine Stainless Steel",
+                price=Decimal("219.00"),
+                currency="USD",
+                condition="New",
+                brand="DeLonghi",
+                model="Dedica Arte EC885M",
+                categories=("Coffee, Tea & Espresso Makers", "Espresso Machines"),
+                aspects={"Material": ("Stainless Steel",), "Pressure": ("15 bar",)},
+                item_web_url="https://www.ebay.com/itm/110000000601",
+                seller=SellerInfo(username="kitchen_italia_us", feedback_percentage=Decimal("99.5"), feedback_score=7400),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=5),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-es-602",
+                source="demo_ebay",
+                title="Breville Bambino BES450BSS Brushed Stainless Steel Espresso Coffee Maker",
+                price=Decimal("269.00"),
+                currency="USD",
+                condition="New",
+                brand="Breville",
+                model="Bambino BES450BSS",
+                categories=("Coffee, Tea & Espresso Makers", "Espresso Machines"),
+                aspects={"Material": ("Stainless Steel",)},
+                item_web_url="https://www.ebay.com/itm/110000000602",
+                seller=SellerInfo(username="home_barista_depot", feedback_percentage=Decimal("99.3"), feedback_score=5100),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=6),
+                details_loaded=True,
+            ),
+        ),
+        "keyboard": (
+            Candidate(
+                item_id="demo-kb-701",
+                source="demo_ebay",
+                title="Logitech G915 TKL Lightspeed Wireless RGB Mechanical Gaming Keyboard",
+                price=Decimal("129.00"),
+                currency="USD",
+                condition="New",
+                brand="Logitech",
+                model="G915 TKL",
+                categories=("Computer Keyboards, Mice & Pointers", "Keyboards & Keypads"),
+                aspects={"Connectivity": ("Wireless", "Bluetooth"), "Keyboard Type": ("Mechanical",)},
+                item_web_url="https://www.ebay.com/itm/110000000701",
+                seller=SellerInfo(username="peripherals_direct", feedback_percentage=Decimal("99.4"), feedback_score=8900),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=4),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-kb-702",
+                source="demo_ebay",
+                title="Logitech MX Mechanical Mini Wireless Illuminated Performance Keyboard",
+                price=Decimal("109.00"),
+                currency="USD",
+                condition="New",
+                brand="Logitech",
+                model="MX Mechanical Mini",
+                categories=("Computer Keyboards, Mice & Pointers", "Keyboards & Keypads"),
+                aspects={"Connectivity": ("Wireless", "Bluetooth", "USB-C"), "Keyboard Type": ("Mechanical",)},
+                item_web_url="https://www.ebay.com/itm/110000000702",
+                seller=SellerInfo(username="office_tech_plus", feedback_percentage=Decimal("99.1"), feedback_score=4300),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=5),
+                details_loaded=True,
+            ),
+        ),
+        "camera": (
+            Candidate(
+                item_id="demo-cm-801",
+                source="demo_ebay",
+                title="Sony Alpha ZV-E10 Mirrorless 4K Vlog Digital Camera w/ 16-50mm Lens",
+                price=Decimal("648.00"),
+                currency="USD",
+                condition="New",
+                brand="Sony",
+                model="ZV-E10",
+                categories=("Cameras & Photo", "Digital Cameras"),
+                aspects={"Maximum Resolution": ("4K",), "Type": ("Mirrorless Interchangeable Lens",)},
+                item_web_url="https://www.ebay.com/itm/110000000801",
+                seller=SellerInfo(username="camera_street_ny", feedback_percentage=Decimal("99.7"), feedback_score=15600),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=4),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-cm-802",
+                source="demo_ebay",
+                title="Canon EOS R50 Mirrorless 4K Digital Camera RF-S 18-45mm Kit Black",
+                price=Decimal("629.00"),
+                currency="USD",
+                condition="New",
+                brand="Canon",
+                model="EOS R50",
+                categories=("Cameras & Photo", "Digital Cameras"),
+                aspects={"Maximum Resolution": ("4K",), "Type": ("Mirrorless",)},
+                item_web_url="https://www.ebay.com/itm/110000000802",
+                seller=SellerInfo(username="photo_pro_usa", feedback_percentage=Decimal("99.5"), feedback_score=11200),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=5),
+                details_loaded=True,
+            ),
+        ),
     }
 
 
@@ -520,6 +627,12 @@ class DemoSearchBackend:
             candidates = self._catalog["smartphone"]
         elif any(k in q_lower for k in ("laptop", "notebook", "ideapad", "inspiron", "zenbook", "thinkpad")):
             candidates = self._catalog["notebook"]
+        elif any(k in q_lower for k in ("espresso", "coffee", "cafeteira", "delonghi", "breville")):
+            candidates = self._catalog["espresso"]
+        elif any(k in q_lower for k in ("keyboard", "teclado", "keychron", "g915")):
+            candidates = self._catalog["keyboard"]
+        elif any(k in q_lower for k in ("camera", "mirrorless", "zv-e10", "eos")):
+            candidates = self._catalog["camera"]
         else:
             label = query.query_text.strip().title() or "Product"
             candidates = (

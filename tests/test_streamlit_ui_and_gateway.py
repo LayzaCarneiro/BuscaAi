@@ -9,7 +9,12 @@ from pathlib import Path
 import httpx
 import pytest
 
-from buscai.app.service.agent_gateway import ask_agent, resolve_gateway_mode
+from buscai.app.service.agent_gateway import (
+    ask_agent,
+    inspect_gateway_status,
+    resolve_gateway_mode,
+    verify_admin_passcode,
+)
 from buscai.app.ui import components as c
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +53,42 @@ def test_resolve_gateway_mode_priority_and_fallbacks() -> None:
         }
     )
     assert mode_fallback == "demo"
+
+
+def test_mode_override_admin_passcode_and_cloud_files() -> None:
+    import tomllib
+
+    env = {
+        "BUSCAAI_UI_MODE": "demo",
+        "BUSCAAI_ADMIN_PASSCODE": "banca_buscai_2026",
+        "GEMINI_API_KEY": "valid_test_gemini_secret_123456",
+        "EBAY_CLIENT_ID": "real_ebay_client_id_123",
+        "EBAY_CLIENT_SECRET": "real_ebay_client_secret_123",
+    }
+    st_default = inspect_gateway_status(environ=env)
+    assert st_default.default_mode == "demo"
+    assert st_default.effective_mode == "demo"
+    assert st_default.live_credentials_ready is True
+    assert st_default.passcode_configured is True
+
+    assert verify_admin_passcode("errada", environ=env) is False
+    assert verify_admin_passcode("", environ=env) is False
+    assert verify_admin_passcode("banca_buscai_2026", environ=env) is True
+    assert verify_admin_passcode("coloque_sua_chave_aqui", environ={"BUSCAAI_ADMIN_PASSCODE": "coloque_sua_chave_aqui"}) is False
+
+    st_unlocked = inspect_gateway_status(mode_override="direct", environ=env)
+    assert st_unlocked.effective_mode == "direct"
+
+    # Verifica artefatos de deploy no Streamlit Cloud (requirements leve + placeholders seguros)
+    ui_reqs = (ROOT / "src" / "buscai" / "app" / "requirements.txt").read_text(encoding="utf-8")
+    assert "streamlit" in ui_reqs
+    assert "fastembed" in ui_reqs
+    assert "torch" not in ui_reqs
+
+    secrets_example = tomllib.loads(
+        (ROOT / "src" / "buscai" / "app" / "secrets.toml.example").read_text(encoding="utf-8")
+    )
+    assert secrets_example["BUSCAAI_UI_MODE"] == "demo"
 
 
 def test_demo_gateway_clarification_results_rejection_and_zero_stdout(capsys: pytest.CaptureFixture[str]) -> None:

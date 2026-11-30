@@ -151,7 +151,9 @@ A interface controla automaticamente o modo de operação via `BUSCAAI_UI_MODE`:
 - `auto` *(padrão)*: usa `api` se `BUSCAAI_API_URL` estiver definida, `direct` se `GEMINI_API_KEY` + `EBAY_CLIENT_ID`/`EBAY_CLIENT_SECRET` forem válidas no `.env`, ou `demo` caso contrário.
 - `api`: consome `POST /v1/chat` da API FastAPI autenticando com `BUSCAAI_UI_API_KEY` (ou `BUSCAAI_API_KEYS`).
 - `direct`: executa `SearchOrchestrator` diretamente em memória no processo Python.
-- `demo`: modo offline determinístico com catálogo sintético nas 4 categorias MVP, passando pelo pipeline real de deduplicação, validação por evidências e reranking explicável.
+- `demo`: modo offline determinístico com catálogo sintético passando pelo pipeline real de deduplicação, validação por evidências e reranking explicável (0 consumo de cota externa).
+
+> **Deploy de URL pública gratuita (Streamlit Community Cloud):** consulte [`DEPLOY_DEMO_URL.md`](DEPLOY_DEMO_URL.md) para publicar o site em `Modo Demo` por padrão e alternar para a API Real via flag (`BUSCAAI_UI_MODE`) ou senha de apresentador (`BUSCAAI_ADMIN_PASSCODE`).
 
 Para rodar o pipeline ponta a ponta diretamente no terminal:
 

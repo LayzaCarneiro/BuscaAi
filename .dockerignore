@@ -35,6 +35,7 @@ tests/
 postman/
 data/predictions_*.jsonl
 AUDITORIA.md
+DEPLOY_DEMO_URL.md
 MELHORIAS_E_ATUALIZACOES.md
 RUNBOOK_OPERACIONAL.md
 src/buscai/app
