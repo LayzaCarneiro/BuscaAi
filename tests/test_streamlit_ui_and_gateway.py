@@ -139,7 +139,7 @@ def test_demo_gateway_clarification_results_rejection_and_zero_stdout(capsys: py
     assert "ebay.com" not in summary.casefold()
     assert "demo-nb-" not in summary.casefold()
 
-    # 3. Restrição rígida impossível -> rejeição preservada (nunca relaxa hard constraint)
+    # 3. Restrição rígida impossível -> rejeição preservada com mensagem humana sem jargão técnico
     rejected = ask_agent(
         "notebook 32GB RAM até R$ 1.500",
         budget_brl=Decimal("1500"),
@@ -148,6 +148,22 @@ def test_demo_gateway_clarification_results_rejection_and_zero_stdout(capsys: py
     assert rejected.kind == "no_results"
     assert rejected.payload is not None
     assert rejected.payload.status == "all_rejected"
+    assert rejected.text is not None
+    assert "R$ 1.500,00" in rejected.text
+    assert "candidato(s)" not in rejected.text.casefold()
+    assert "relaxados automaticamente" not in rejected.text.casefold()
+
+    # 3b. Busca aberta econômica e atalho divertido (GTA 6) no Modo Demo retornam opções compatíveis
+    affordable = ask_agent("mouse sem fio até R$ 200", environ=env)
+    assert affordable.kind == "results"
+
+    gta_quick = ask_agent("jogo GTA 6 PS5 mídia física até R$ 600", environ=env)
+    assert gta_quick.kind == "results"
+    assert gta_quick.payload is not None and gta_quick.payload.search_results is not None
+    assert any("GTA 6" in g.canonical_title for g in gta_quick.payload.search_results.products)
+
+    gta_bare = ask_agent("GTA 6", environ=env)
+    assert gta_bare.kind == "results"
 
     # 4. Compatibilidade retroativa com lista de strings e zero saída em stdout
     legacy = ask_agent(["fone bluetooth com ANC até R$ 2.000"], environ=env)
@@ -216,6 +232,9 @@ def test_ui_components_render_ranked_groups_and_escape_untrusted_html() -> None:
     assert "&lt;script&gt;" in panel_html
     assert "javascript:alert" not in panel_html
     assert "Notebook &lt;b&gt;XSS&lt;/b&gt;" in panel_html
+    assert "ofertas distintas preservadas" not in panel_html.casefold()
+    assert "melhor oferta selecionada:" not in panel_html.casefold()
+    assert "% do peso" not in panel_html.casefold()
 
     summary_html = c.search_summary_box(sr, applied_budget_brl=Decimal("4500"), last_user_query="notebook 16gb")
     assert "Resumo da Busca" in summary_html
@@ -289,3 +308,73 @@ def test_streamlit_apptest_navigation_search_and_results(monkeypatch: pytest.Mon
     at.run()
     assert not at.exception
     assert at.session_state["sort_by"] == "price_asc"
+
+
+def test_brand_identity_elements_and_all_home_categories_in_demo_mode() -> None:
+    header_html = c.header("Modo Demo", active_page="home", has_results=False)
+    home_html = c.home_body()
+    how_html = c.how_it_works_page()
+    footer_html = c.footer()
+
+    assert "BuscaAI - Guia de Compras Inteligente" in header_html
+    assert "Busca inteligente. Escolhas melhores." in header_html
+    assert "Guia de Compras Inteligente" in home_html
+    assert "Sistema Semântico de Recomendação" in home_html
+    assert "Por que usar o BuscaAI?" in home_html
+    assert "NOVO!" in home_html
+    assert "Trabalho de Extensão" not in footer_html
+    assert "Trabalho de Extensão" not in how_html
+    assert "Layza, Erley, Gustavo, Jonas e Waldeney - All rights reserved" in footer_html
+
+    expected_categories = {
+        "Informática",
+        "Eletrônicos",
+        "Livros",
+        "Casa & Decoração",
+        "Esportes",
+        "Moda",
+        "Games",
+    }
+    assert {name for _, name, _ in c.CATEGORIES} == expected_categories
+
+    env = {"BUSCAAI_UI_MODE": "demo", "USD_BRL_RATE": "5.50"}
+    for _, cat_name, sample_query in c.CATEGORIES:
+        reply = ask_agent(sample_query, environ=env)
+        assert reply.kind == "results", f"Categoria da Home falhou no modo Demo: {cat_name}"
+        assert reply.payload is not None and reply.payload.search_results is not None
+        assert reply.payload.search_results.total_products >= 1
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("streamlit") is None,
+    reason="Extra opcional [ui] (streamlit) não instalado.",
+)
+def test_streamlit_apptest_home_direct_search_and_how_it_works(monkeypatch: pytest.MonkeyPatch) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("BUSCAAI_UI_MODE", "demo")
+
+    # 1. Página Como Funciona renderiza sem exceções
+    at_how = AppTest.from_file(str(APP_FILE), default_timeout=15)
+    at_how.query_params["page"] = "como_funciona"
+    at_how.run()
+    assert not at_how.exception
+    how_rendered = "\n".join(m.value for m in at_how.markdown)
+    assert "Sistema Semântico de Recomendação" in how_rendered
+    assert "Layza, Erley, Gustavo, Jonas e Waldeney" in how_rendered
+
+    # 2. Busca direta na própria Home redireciona e entrega recomendações
+    at_home = AppTest.from_file(str(APP_FILE), default_timeout=15)
+    at_home.run()
+    assert not at_home.exception
+    home_inputs = [ti for ti in at_home.text_input if ti.label == "O que você procura?"]
+    assert len(home_inputs) == 1
+    home_inputs[0].set_value("livro Clean Code programação até R$ 350")
+    home_btns = [btn for btn in at_home.button if "Buscar" in btn.label]
+    assert len(home_btns) == 1
+    home_btns[0].click()
+    at_home.run()
+    assert not at_home.exception
+    assert at_home.session_state["page"] == "resultados"
+    results_rendered = "\n".join(m.value for m in at_home.markdown)
+    assert "Clean Code" in results_rendered

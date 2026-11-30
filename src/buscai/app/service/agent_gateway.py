@@ -326,6 +326,47 @@ def resolve_gateway_mode(
     return "demo", "Modo Demo (Mock)"
 
 
+def _format_brl_plain(amount: Decimal) -> str:
+    quantized = Decimal(str(amount)).quantize(Decimal("0.01"))
+    formatted = f"{quantized:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"R$ {formatted}"
+
+
+def _humanize_empty_or_rejected_message(chat_resp: ChatResponse) -> str:
+    """Converte status vazios/rejeitados da API em orientações claras e sem jargão técnico."""
+    sr = chat_resp.search_results
+    ctx = chat_resp.conversation_context
+    category = (
+        (ctx.detected_category if ctx and ctx.detected_category else None)
+        or (sr.detected_category if sr and sr.detected_category else None)
+    )
+    budget_brl = ctx.applied_budget_brl if ctx is not None else None
+    cat_part = f" de {category}" if category else ""
+
+    if chat_resp.status == "all_rejected":
+        rejected_n = sr.rejected_count if sr and sr.rejected_count else 0
+        count_txt = (
+            f"Encontrei {rejected_n} anúncio" + ("s" if rejected_n > 1 else "") + f"{cat_part}"
+            if rejected_n > 0
+            else f"Encontrei alguns anúncios{cat_part}"
+        )
+        if budget_brl is not None:
+            return (
+                f"{count_txt}, mas nenhum cabia no limite de {_format_brl_plain(budget_brl)} "
+                "com todas as características que você pediu. "
+                "Quer tentar um valor máximo um pouco maior ou abrir mão de algum detalhe?"
+            )
+        return (
+            f"{count_txt}, mas nenhum reunia exatamente tudo o que você pediu ao mesmo tempo. "
+            "Se quiser, tente flexibilizar a marca, o modelo ou algum detalhe específico."
+        )
+
+    return (
+        f"Não encontrei ofertas disponíveis{cat_part} com essa combinação no momento. "
+        "Tente buscar com menos filtros de uma vez ou usar termos mais gerais."
+    )
+
+
 def _chat_response_to_reply(
     chat_resp: ChatResponse,
     *,
@@ -350,7 +391,7 @@ def _chat_response_to_reply(
         )
     return AgentReply(
         kind="no_results",
-        text=chat_resp.assistant_message,
+        text=_humanize_empty_or_rejected_message(chat_resp),
         payload=chat_resp,
         mode=mode,
         mode_label=mode_label,
@@ -486,8 +527,8 @@ def _run_orchestrator_turn(
         return AgentReply(
             kind="no_results",
             text=(
-                "Não consegui montar um plano de busca válido para esse pedido. "
-                "Descreva o tipo de produto que você procura e seus principais critérios."
+                "Ainda não consegui entender exatamente qual produto você procura. "
+                "Pode me dizer o nome do item, como pretende usar e até quanto quer gastar?"
             ),
             mode=mode,
             mode_label=mode_label,
