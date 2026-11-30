@@ -153,9 +153,17 @@ def test_demo_gateway_clarification_results_rejection_and_zero_stdout(capsys: py
     assert "candidato(s)" not in rejected.text.casefold()
     assert "relaxados automaticamente" not in rejected.text.casefold()
 
-    # 3b. Busca aberta econômica no Modo Demo retorna opções compatíveis
+    # 3b. Busca aberta econômica e atalho divertido (GTA 6) no Modo Demo retornam opções compatíveis
     affordable = ask_agent("mouse sem fio até R$ 200", environ=env)
     assert affordable.kind == "results"
+
+    gta_quick = ask_agent("jogo GTA 6 PS5 mídia física até R$ 600", environ=env)
+    assert gta_quick.kind == "results"
+    assert gta_quick.payload is not None and gta_quick.payload.search_results is not None
+    assert any("GTA 6" in g.canonical_title for g in gta_quick.payload.search_results.products)
+
+    gta_bare = ask_agent("GTA 6", environ=env)
+    assert gta_bare.kind == "results"
 
     # 4. Compatibilidade retroativa com lista de strings e zero saída em stdout
     legacy = ask_agent(["fone bluetooth com ANC até R$ 2.000"], environ=env)

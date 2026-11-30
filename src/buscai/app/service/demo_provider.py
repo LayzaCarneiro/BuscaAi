@@ -179,7 +179,15 @@ class DemoIntentExtractor:
             elif re.search(rf"\b{re.escape(b_low)}\b", lowered):
                 brands.append(brand)
 
-        if not conversation_history and word_count <= 2 and max_price is None and not features and not brands:
+        specific_named_title = detected_category in {"gta 6", "gta vi", "grand theft auto", "kindle", "ipad"}
+        if (
+            not conversation_history
+            and not specific_named_title
+            and word_count <= 2
+            and max_price is None
+            and not features
+            and not brands
+        ):
             return UserIntent(
                 category=detected_category,
                 clarification_needed=True,
@@ -762,6 +770,76 @@ def _demo_catalog() -> dict[str, tuple[Candidate, ...]]:
                 details_loaded=True,
             ),
         ),
+        "gta6": (
+            Candidate(
+                item_id="demo-gta-941",
+                source="demo_ebay",
+                title="Grand Theft Auto VI (GTA 6) Standard Edition PS5 Physical Disc — Sealed",
+                price=Decimal("69.99"),
+                currency="USD",
+                condition="New",
+                brand="Rockstar Games",
+                model="Grand Theft Auto VI",
+                categories=("Video Games & Consoles", "Video Games"),
+                aspects={"Platform": ("Sony PlayStation 5",), "Publisher": ("Rockstar Games",), "Format": ("Physical Disc",)},
+                item_web_url="https://www.ebay.com/itm/110000000941",
+                seller=SellerInfo(username="vice_city_games_us", feedback_percentage=Decimal("99.8"), feedback_score=24600),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=4),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-gta-942",
+                source="demo_ebay",
+                title="Grand Theft Auto VI GTA 6 PS5 Standard Edition Physical Game New",
+                price=Decimal("74.99"),
+                currency="USD",
+                condition="New",
+                brand="Rockstar Games",
+                model="Grand Theft Auto VI",
+                categories=("Video Games & Consoles", "Video Games"),
+                aspects={"Platform": ("Sony PlayStation 5",), "Publisher": ("Rockstar Games",)},
+                item_web_url="https://www.ebay.com/itm/110000000942",
+                seller=SellerInfo(username="leonida_arcade_shop", feedback_percentage=Decimal("99.2"), feedback_score=8100),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=5),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-gta-943",
+                source="demo_ebay",
+                title="Grand Theft Auto VI (GTA 6) Vice City Deluxe Steelbook Edition PS5",
+                price=Decimal("89.99"),
+                currency="USD",
+                condition="New",
+                brand="Rockstar Games",
+                model="Grand Theft Auto VI Deluxe",
+                categories=("Video Games & Consoles", "Video Games"),
+                aspects={
+                    "Platform": ("Sony PlayStation 5",),
+                    "Publisher": ("Rockstar Games",),
+                    "Features": ("SteelBook", "Leonida Map Poster"),
+                },
+                item_web_url="https://www.ebay.com/itm/110000000943",
+                seller=SellerInfo(username="rockstar_collectors_hub", feedback_percentage=Decimal("99.6"), feedback_score=14900),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=4),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-gta-944",
+                source="demo_ebay",
+                title="Grand Theft Auto VI (GTA 6) Lucia & Jason Collector's Box Edition PS5",
+                price=Decimal("229.00"),
+                currency="USD",
+                condition="New",
+                brand="Rockstar Games",
+                model="Grand Theft Auto VI Collector's Edition",
+                categories=("Video Games & Consoles", "Video Games"),
+                aspects={"Platform": ("Sony PlayStation 5",), "Features": ("Collector's Box",)},
+                item_web_url="https://www.ebay.com/itm/110000000944",
+                seller=SellerInfo(username="rare_editions_ny", feedback_percentage=Decimal("99.4"), feedback_score=5300),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=6),
+                details_loaded=True,
+            ),
+        ),
     }
 
 
@@ -802,6 +880,8 @@ class DemoSearchBackend:
             candidates = self._catalog["running_shoes"]
         elif any(k in q_lower for k in ("jacket", "coat", "jaqueta", "columbia", "waterproof")):
             candidates = self._catalog["jacket"]
+        elif any(k in q_lower for k in ("gta 6", "gta vi", "grand theft auto")):
+            candidates = self._catalog["gta6"]
         elif any(k in q_lower for k in ("console", "nintendo", "switch", "steam deck", "videogame")):
             candidates = self._catalog["console"]
         else:

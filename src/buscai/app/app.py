@@ -51,7 +51,7 @@ SORT_OPTIONS: tuple[tuple[str, str], ...] = (
 
 QUICK_EXAMPLES: tuple[tuple[str, str], ...] = (
     ("💻 Notebook p/ programar", "notebook Lenovo 16GB RAM SSD 512GB até R$ 4.800 para programar"),
-    ("🎧 Fone Bluetooth ANC", "fone de ouvido bluetooth com cancelamento de ruído ANC até R$ 1.800"),
+    ("🕹️ GTA 6", "jogo GTA 6 PS5 mídia física até R$ 600"),
     ("📖 Livro Clean Code", "livro Clean Code programação até R$ 350"),
     ("🎮 Console Portátil", "console videogame portátil OLED até R$ 3.200"),
 )

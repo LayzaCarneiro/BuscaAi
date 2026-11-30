@@ -150,6 +150,7 @@ _CATEGORY_ICON_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("cafeteira", "coffee", "espresso", "air fryer", "aspirador", "luminaria", "cadeira"), "🏠"),
     (("tenis", "bicicleta", "bola", "patinete", "esporte"), "⚽"),
     (("jaqueta", "casaco", "camiseta", "moletom", "relogio", "oculos", "perfume"), "👕"),
+    (("gta", "grand theft auto", "jogo", "ps5", "xbox"), "🕹️"),
     (("console", "videogame", "video game", "nintendo", "joystick", "controle", "steam"), "🎮"),
     (("camera", "drone", "lente"), "📷"),
     (("teclado", "mouse"), "⌨️"),
