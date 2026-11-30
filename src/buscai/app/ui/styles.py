@@ -635,6 +635,14 @@ li[role="option"][aria-selected="true"],
 }
 .form-error { color: var(--warn); font-size: 12px; font-weight: 700; padding: 2px 12px 6px; }
 
+.decision-guide {
+  background: #EEF6EA;
+  border-bottom: 1px solid #AFC8A5;
+  padding: 8px 14px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #1A2E1A;
+}
 .res-banner {
   background: var(--note);
   border-bottom: 1px solid #C8C285;
@@ -719,6 +727,7 @@ li[role="option"][aria-selected="true"],
 }
 .hl-item { margin: 2px 0; }
 .hl-ok { color: var(--ok); font-weight: 700; margin-right: 4px; }
+.hl-trade { color: #3D528C; font-weight: 700; margin-right: 4px; }
 .hl-warn { color: var(--amber); font-weight: 700; margin-right: 4px; }
 
 /* Gavetas expansíveis discretas (<details>) — zero poluição visual por padrão */

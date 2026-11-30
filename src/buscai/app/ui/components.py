@@ -552,6 +552,199 @@ def _humanize_tradeoff(raw_trade: str) -> str:
     return text
 
 
+def _short_product_name(title: str, max_chars: int = 52) -> str:
+    cleaned = " ".join(title.strip().split())
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return cleaned[: max_chars - 3].rsplit(" ", 1)[0] + "..."
+
+
+def _extract_verified_facts(group: Any, rep: Any) -> dict[str, Any]:
+    """Extrai fatos técnicos estritamente observados no título e nos critérios validados."""
+    probe_parts = [str(getattr(group, "canonical_title", "") or "")]
+    if rep is not None:
+        probe_parts.append(str(getattr(rep, "title", "") or ""))
+        val = getattr(rep, "validation", None)
+        for crit in getattr(val, "criteria", None) or ():
+            if getattr(crit, "status", "") == "satisfied" and getattr(crit, "evidence", None):
+                probe_parts.append(str(crit.evidence))
+    probe = " | ".join(p for p in probe_parts if p)
+
+    ram_match = re.search(r"\b(\d{1,3})\s*gb(?:\s*de)?\s*ram\b", probe, re.IGNORECASE)
+    ssd_match = re.search(r"\b(\d{1,4})\s*(tb|gb)\s*(?:nvme\s*)?ssd\b", probe, re.IGNORECASE)
+    gpu_match = re.search(
+        r"\b((?:rtx|gtx|radeon\s+rx)\s*\d{3,4}(?:\s*ti|\s*super)?)\b",
+        probe,
+        re.IGNORECASE,
+    )
+    hz_match = re.search(r"\b(120|144|165|240)\s*hz\b", probe, re.IGNORECASE)
+    storage_phone_match = re.search(r"\b(128|256|512)\s*gb\b", probe, re.IGNORECASE)
+
+    ssd_label: str | None = None
+    if ssd_match:
+        ssd_label = f"SSD de {ssd_match.group(1)} {ssd_match.group(2).upper()}"
+
+    return {
+        "ram_gb": int(ram_match.group(1)) if ram_match else None,
+        "ssd_label": ssd_label,
+        "gpu_label": gpu_match.group(1).upper() if gpu_match else None,
+        "has_dedicated_gpu": gpu_match is not None,
+        "has_anc": bool(re.search(r"\b(?:anc|noise\s*cancel\w*)\b", probe, re.IGNORECASE)),
+        "has_bluetooth": bool(re.search(r"\b(?:bluetooth|wireless)\b", probe, re.IGNORECASE)),
+        "refresh_hz": int(hz_match.group(1)) if hz_match else None,
+        "has_4k_or_qhd": bool(re.search(r"\b(?:4k|uhd|qhd|1440p|2160p)\b", probe, re.IGNORECASE)),
+        "has_ips_or_oled": bool(re.search(r"\b(?:oled|amoled|ips)\b", probe, re.IGNORECASE)),
+        "has_5g": bool(re.search(r"\b5g\b", probe, re.IGNORECASE)),
+        "storage_label": f"{storage_phone_match.group(1)} GB" if storage_phone_match else None,
+    }
+
+
+def _build_goal_connected_reason(
+    group: Any,
+    rep: Any,
+    *,
+    user_query: str | None,
+    applied_budget_brl: Decimal | None,
+) -> str | None:
+    """Traduz especificações técnicas verificadas no 'porquê' prático para o objetivo do usuário."""
+    if not user_query:
+        return None
+    q_low = user_query.casefold()
+    facts = _extract_verified_facts(group, rep)
+
+    spec_bits: list[str] = []
+    if facts["gpu_label"]:
+        spec_bits.append(f"placa dedicada {facts['gpu_label']}")
+    if facts["ram_gb"]:
+        spec_bits.append(f"{facts['ram_gb']} GB de RAM")
+    if facts["ssd_label"]:
+        spec_bits.append(str(facts["ssd_label"]))
+    if facts["refresh_hz"]:
+        spec_bits.append(f"tela {facts['refresh_hz']} Hz")
+    elif facts["has_4k_or_qhd"] and facts["has_ips_or_oled"]:
+        spec_bits.append("painel de alta definição")
+    if facts["has_anc"]:
+        spec_bits.append("cancelamento ativo de ruído (ANC)")
+    if not spec_bits and facts["has_5g"] and facts["storage_label"]:
+        spec_bits.append(f"{facts['storage_label']} de espaço e 5G")
+
+    wants_3d = any(k in q_low for k in ("modelagem", "3d", "render", "blender", "autocad", "arquitetura", "edição de vídeo"))
+    wants_code = any(k in q_low for k in ("program", "computação", "computacao", "desenvolv", "software"))
+    wants_game = any(k in q_low for k in ("jogar", "jogo", "gamer", "gaming"))
+    wants_study = any(k in q_low for k in ("estud", "faculdade", "universidade", "aula"))
+    wants_work = any(k in q_low for k in ("trabalh", "home office", "escritório", "escritorio", "reuni"))
+    wants_quiet = any(k in q_low for k in ("barulh", "avião", "aviao", "foco", "concentra"))
+
+    goal_label: str | None = None
+    if wants_3d:
+        goal_label = "modelagem 3D e projetos gráficos"
+    elif wants_code and wants_game:
+        goal_label = "programar e jogar"
+    elif wants_code and wants_study:
+        goal_label = "faculdade de computação e código"
+    elif wants_code:
+        goal_label = "programação e multitarefa"
+    elif wants_game:
+        goal_label = "jogos com fluidez"
+    elif wants_quiet:
+        goal_label = "focar em locais barulhentos"
+    elif wants_work:
+        goal_label = "rotina de trabalho"
+    elif wants_study:
+        goal_label = "estudos e aulas"
+
+    if goal_label and spec_bits:
+        joined_specs = " e ".join(spec_bits[:2]) if len(spec_bits) <= 2 else f"{spec_bits[0]}, {spec_bits[1]} e {spec_bits[2]}"
+        return f"Boa escolha para {goal_label}: já traz {joined_specs}."
+
+    price_brl = effective_group_price_brl(group)
+    if applied_budget_brl is not None and price_brl is not None and price_brl <= applied_budget_brl:
+        saving = applied_budget_brl - price_brl
+        if saving >= Decimal("150"):
+            return f"Fica {format_money(saving, 'BRL')} abaixo do seu limite de orçamento."
+    return None
+
+
+def _build_honest_tradeoff(
+    group: Any,
+    rep: Any,
+    *,
+    user_query: str | None,
+) -> str | None:
+    """Gera um ponto de transparência honesto ancorado nos fatos reais do anúncio."""
+    exp = getattr(group, "explanation", None)
+    raw_trades = list(getattr(exp, "tradeoffs", None) or ())
+    if raw_trades:
+        return _humanize_tradeoff(raw_trades[0])
+
+    q_low = (user_query or "").casefold()
+    cat_low = (getattr(group, "detected_category", None) or "").casefold()
+    facts = _extract_verified_facts(group, rep)
+
+    if cat_low == "notebook" and not facts["has_dedicated_gpu"]:
+        if any(k in q_low for k in ("modelagem", "3d", "render", "blender", "edição de vídeo")):
+            return "Transparência: usa vídeo integrado; para 3D pesado, considere uma opção com placa dedicada (RTX)."
+        if any(k in q_low for k in ("jogar", "jogo", "gamer", "gaming")):
+            return "Transparência: roda bem jogos leves/casuais no vídeo integrado, mas não traz placa dedicada para jogos pesados."
+
+    if rep is not None:
+        if rep.shipping and rep.shipping.known and not rep.shipping.free_shipping and (rep.shipping.cost or 0) > 0:
+            return "Ponto de atenção: o frete é cobrado à parte (já incluído no valor estimado em R$)."
+        cond_pt = _translate_condition(rep.condition)
+        if cond_pt in {"Usado", "Recondicionado", "Caixa aberta"}:
+            return f"Transparência: anunciado como {cond_pt.lower()}, o que ajuda a manter o preço menor."
+    return None
+
+
+def _build_decision_guide_banner(all_groups: list[Any]) -> str:
+    """Faixa enxuta no topo dos resultados para eliminar fadiga de decisão em segundos."""
+    if not all_groups:
+        return ""
+    top = all_groups[0]
+    top_name = _short_product_name(str(getattr(top, "canonical_title", "Opção #1")))
+    top_price = effective_group_price_brl(top)
+    top_score = max(0, min(100, int(round(float(top.score_breakdown.final_score) * 100))))
+    top_price_txt = format_money(top_price, "BRL") if top_price is not None else None
+
+    if len(all_groups) == 1:
+        price_clause = f" por <b>{_text(top_price_txt)}</b>" if top_price_txt else ""
+        return (
+            f'<div class="decision-guide">💡 <b>Recomendação direta:</b> '
+            f"<b>{_text(top_name)}</b>{price_clause} (nota {top_score}/100) foi a opção que cumpriu todos os seus critérios.</div>"
+        )
+
+    priced_groups = [(g, effective_group_price_brl(g)) for g in all_groups]
+    valid_priced = [(g, p) for g, p in priced_groups if p is not None]
+    cheapest_group, cheapest_price = (
+        min(valid_priced, key=lambda item: item[1]) if valid_priced else (None, None)
+    )
+
+    top_id = getattr(top, "product_group_id", None) or id(top)
+    cheap_id = (getattr(cheapest_group, "product_group_id", None) or id(cheapest_group)) if cheapest_group else None
+
+    if (
+        cheapest_group is not None
+        and cheapest_price is not None
+        and top_price is not None
+        and cheap_id != top_id
+        and cheapest_price < top_price
+    ):
+        cheap_name = _short_product_name(str(getattr(cheapest_group, "canonical_title", "Alternativa")), 44)
+        return (
+            f'<div class="decision-guide">💡 <b>Para decidir sem dúvida:</b> '
+            f"<b>#1 {_text(top_name)}</b> ({_text(format_money(top_price, 'BRL'))}, nota {top_score}/100) "
+            f"é a escolha mais completa para o seu perfil; se quiser gastar menos, "
+            f"<b>{_text(cheap_name)}</b> sai por <b>{_text(format_money(cheapest_price, 'BRL'))}</b>.</div>"
+        )
+
+    price_part = f"{_text(top_price_txt)}, " if top_price_txt else ""
+    return (
+        f'<div class="decision-guide">💡 <b>Para decidir sem dúvida:</b> '
+        f"<b>#1 {_text(top_name)}</b> ({price_part}nota {top_score}/100) "
+        "lidera tanto na avaliação geral quanto no menor preço entre as opções aprovadas.</div>"
+    )
+
+
 def _build_xray_drawer(group: Any, score_pct: int) -> str:
     criteria = getattr(group.score_breakdown, "criteria", None) or []
     active_rows: list[str] = []
@@ -612,7 +805,13 @@ def _build_offers_drawer(offers: list[Any]) -> str:
     )
 
 
-def ranked_group_row(group: Any, index: int = 0) -> str:
+def ranked_group_row(
+    group: Any,
+    index: int = 0,
+    *,
+    user_query: str | None = None,
+    applied_budget_brl: Decimal | None = None,
+) -> str:
     """Card limpo e escaneável para um produto ranqueado."""
     offers = list(getattr(group, "offers", None) or [])
     rep = offers[0] if offers else None
@@ -662,12 +861,21 @@ def ranked_group_row(group: Any, index: int = 0) -> str:
 
     exp = group.explanation
     hl_lines: list[str] = []
+    goal_reason = _build_goal_connected_reason(
+        group,
+        rep,
+        user_query=user_query,
+        applied_budget_brl=applied_budget_brl,
+    )
+    if goal_reason:
+        hl_lines.append(f'<div class="hl-item"><span class="hl-ok">✔</span>{_text(goal_reason)}</div>')
+
     raw_reasons = list(exp.reasons or [])
     for reason in raw_reasons:
         if "custo total verificado" in reason.casefold() and len(raw_reasons) > 1:
             continue
         friendly = _humanize_reason(reason)
-        if friendly:
+        if friendly and (not goal_reason or not friendly.startswith("Atende ao que você pediu:")):
             hl_lines.append(f'<div class="hl-item"><span class="hl-ok">✔</span>{_text(friendly)}</div>')
         if len(hl_lines) >= 2:
             break
@@ -676,8 +884,11 @@ def ranked_group_row(group: Any, index: int = 0) -> str:
         if fallback_reason:
             hl_lines.append(f'<div class="hl-item"><span class="hl-ok">✔</span>{_text(fallback_reason)}</div>')
 
+    honest_trade = _build_honest_tradeoff(group, rep, user_query=user_query)
     important_warns = [*(exp.warnings or []), *(exp.missing_data or [])]
-    if important_warns:
+    if honest_trade:
+        hl_lines.append(f'<div class="hl-item"><span class="hl-trade">⚖</span>{_text(honest_trade)}</div>')
+    elif important_warns:
         friendly_warn = _humanize_warning(important_warns[0])
         hl_lines.append(f'<div class="hl-item"><span class="hl-warn">!</span>{_text(friendly_warn)}</div>')
     highlights_html = f'<div class="prod-highlights">{"".join(hl_lines)}</div>' if hl_lines else ""
@@ -754,6 +965,9 @@ def results_panel(
     relaxations: list[Any] | None = None,
     min_price_brl: Decimal | None = None,
     first_index: int = 0,
+    all_groups: list[Any] | None = None,
+    user_query: str | None = None,
+    applied_budget_brl: Decimal | None = None,
 ) -> str:
     del rejected_count, warnings
     meta_parts = [_plural(count, "produto", "produtos")]
@@ -766,6 +980,9 @@ def results_panel(
         f'<div class="win-h"><span>Recomendações Ordenadas</span>'
         f'<span class="win-meta">{" · ".join(meta_parts)}</span></div>'
     )
+
+    guide_source = all_groups if all_groups is not None else page_groups
+    guide_html = _build_decision_guide_banner(guide_source) if page_groups else ""
 
     banner_html = ""
     if relaxations:
@@ -780,7 +997,15 @@ def results_panel(
             )
 
     if page_groups:
-        body = "".join(ranked_group_row(g, first_index + i) for i, g in enumerate(page_groups))
+        body = "".join(
+            ranked_group_row(
+                g,
+                first_index + i,
+                user_query=user_query,
+                applied_budget_brl=applied_budget_brl,
+            )
+            for i, g in enumerate(page_groups)
+        )
     elif filtered:
         body = (
             '<div class="res-empty">Nenhum produto dentro dessa faixa de preço.<br>'
@@ -788,7 +1013,7 @@ def results_panel(
         )
     else:
         body = '<div class="res-empty">Nenhuma opção disponível para essa combinação no momento.</div>'
-    return _h(f'{header_html}{banner_html}<div class="prod-list">{body}</div>')
+    return _h(f'{header_html}{guide_html}{banner_html}<div class="prod-list">{body}</div>')
 
 
 def page_info(start: int, end: int, count: int) -> str:

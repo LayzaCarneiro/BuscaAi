@@ -128,7 +128,12 @@ class ProfileRegistry(BaseModel):
         *,
         explicit_profile: str | None = None,
     ) -> UsageProfile | None:
-        """Resolve o perfil ativo por parâmetro explícito ou a partir de `use_cases`/`profile_context`."""
+        """Resolve o perfil ativo por parâmetro explícito ou a partir de `use_cases`/`profile_context`.
+
+        Quando o usuário combina múltiplos contextos (ex.: 'estudante de computação' +
+        'programar' + 'jogar casualmente'), prioriza o perfil mais exigente para que o
+        sistema aja como especialista sem subdimensionar o hardware recomendado.
+        """
         if explicit_profile is not None:
             resolved = self.resolve_profile(explicit_profile)
             if resolved is None:
@@ -136,14 +141,36 @@ class ProfileRegistry(BaseModel):
             return resolved
         if intent is None:
             return None
+
+        capability_priority: dict[str, int] = {
+            "best_performance": 60,
+            "professional_use": 50,
+            "best_value": 40,
+            "study": 30,
+            "everyday_use": 20,
+            "lowest_price": 10,
+        }
+        matched_profiles: list[UsageProfile] = []
         for field_name in ("use_cases", "profile_context"):
             values = getattr(intent, field_name, ()) or ()
             for val in values:
-                if isinstance(val, str):
-                    resolved = self.resolve_profile(val)
-                    if resolved is not None:
-                        return resolved
-        return None
+                if not isinstance(val, str) or not val.strip():
+                    continue
+                direct = self.resolve_profile(val)
+                if direct is not None:
+                    matched_profiles.append(direct)
+                    continue
+                val_norm = _norm_key(val)
+                for prof in self.profiles:
+                    for alias in prof.aliases:
+                        alias_norm = _norm_key(alias)
+                        if alias_norm and alias_norm in val_norm:
+                            matched_profiles.append(prof)
+                            break
+
+        if not matched_profiles:
+            return None
+        return max(matched_profiles, key=lambda p: capability_priority.get(p.profile_id, 0))
 
     def criteria_for(
         self,

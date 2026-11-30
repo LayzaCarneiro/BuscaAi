@@ -566,7 +566,12 @@ def render_pagination(page: int, total_pages: int, start: int, end: int, count: 
         )
 
 
-def render_results_window(search_resp: Any, visible_groups: list[Any]) -> None:
+def render_results_window(
+    search_resp: Any,
+    visible_groups: list[Any],
+    *,
+    applied_budget_brl: Decimal | None = None,
+) -> None:
     ss = st.session_state
     count = len(visible_groups)
     total_pages = max(1, math.ceil(count / PAGE_SIZE))
@@ -590,6 +595,9 @@ def render_results_window(search_resp: Any, visible_groups: list[Any]) -> None:
                 relaxations=list(getattr(search_resp, "relaxations", ())),
                 min_price_brl=min_brl,
                 first_index=offset,
+                all_groups=visible_groups,
+                user_query=ss.last_user_query,
+                applied_budget_brl=applied_budget_brl,
             )
         )
         render_pagination(page, total_pages, offset + 1 if count else 0, offset + len(chunk), count)
@@ -620,7 +628,7 @@ def render_results() -> None:
     with left:
         render_filters(search_resp, applied_budget)
     with right:
-        render_results_window(search_resp, sorted_groups)
+        render_results_window(search_resp, sorted_groups, applied_budget_brl=applied_budget)
     render_page_footer()
 
 

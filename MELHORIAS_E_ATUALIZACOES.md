@@ -106,4 +106,18 @@ Liberada a busca inteligente para **qualquer categoria de produto** na eBay Brow
 - **Linguagem simples e sem jargão técnico para o usuário final:** reescritas todas as mensagens de ausência/bloqueio de resultados (`agent_gateway.py`), justificativas e alertas dos cards (`components.py`), página `Como Funciona` e controles de sessão (`app.py`), eliminando termos internos de engenharia (*"candidato(s)"*, *"relaxamento automático"*, IDs de oferta, *"cobertura de evidências"*).
 - **Otimização do preview social (`README.md`):** abertura do `README.md` ajustada com título, subtítulo e slogan oficiais para alimentar o preview automático de compartilhamento no Streamlit Community Cloud.
 
+---
+
+## 10. Consultoria de Especialista para Não-Especialistas e Guia Rápido de Decisão (`feat/specialist-advisor-ux`)
+
+- **Tradução automática de finalidade de uso em especificações (Problema 2):**
+  - Ampliados os aliases e a resolução multi-contexto de perfis em `catalog_profiles.json` e `catalog_registry.py` para priorizar o perfil mais exigente quando o usuário combina contextos (ex.: *"estudante de computação"* + *"programar"* + *"jogar casualmente"* -> prioriza `16 GB RAM` e `512 GB SSD` em vez de subdimensionar para `8 GB RAM`).
+  - Adicionada expansão alternativa de especialista (`_infer_specialist_terms_en`) em `query_builder.py` quando o usuário informa apenas sua necessidade humana sem citar siglas técnicas (ex.: *"modelagem 3D"* -> `16GB RAM RTX SSD`, *"ambiente barulhento"* -> `ANC Bluetooth`, *"design"* em monitor -> `27 inch IPS 4K`).
+  - Incluída opção com GPU dedicada (`Lenovo LOQ 15 RTX 4050`) e extração de `profile_context` no Modo Demo (`demo_provider.py`).
+- **Explicação conectada ao objetivo e transparência de *trade-offs* (Proposta):**
+  - Nos cards de recomendação (`components.py`), os fatos verificados do produto são conectados diretamente ao objetivo pedido (ex.: *"Boa escolha para programar e jogar: já traz 16 GB de RAM e SSD de 512 GB"*) junto de notas honestas de transparência (ex.: alerta sobre placa integrada vs. dedicada ou frete à parte).
+- **Redução da fadiga de decisão (Problema 1 e 3):**
+  - Adicionada faixa enxuta **"💡 Para decidir sem dúvida"** no topo de `results_panel` comparando a melhor escolha geral (#1) com a alternativa mais econômica aprovada.
+
+
 
