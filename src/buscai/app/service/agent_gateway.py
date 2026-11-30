@@ -366,7 +366,7 @@ def _run_orchestrator_turn(
             kind="no_results",
             text=(
                 "Não consegui montar um plano de busca válido para esse pedido. "
-                "Informe uma das categorias suportadas (notebook, smartphone, monitor ou fone de ouvido)."
+                "Descreva o tipo de produto que você procura e seus principais critérios."
             ),
             mode=mode,
             mode_label=mode_label,

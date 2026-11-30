@@ -9,7 +9,12 @@ from decimal import Decimal, ROUND_HALF_UP
 from buscai.catalog_registry import ProfileCriterion, ProfileRegistry, load_default_registry
 from buscai.pricing import CurrencyConverter, ExchangeRateInfo
 from buscai.search.models import Candidate
-from buscai.search.query_builder import _CONDITION_MAP, _translate_feature_en
+from buscai.search.query_builder import (
+    _CONDITION_MAP,
+    _translate_feature_en,
+    sanitize_open_search_query_en,
+    translate_open_category_en,
+)
 from buscai.validation.evidence import extract_candidate_evidences, match_model_tokens_in_candidate
 from buscai.validation.models import (
     BudgetEvaluation,
@@ -251,6 +256,7 @@ def _evaluate_feature_criterion(
     priority: ConstraintPriority,
     negated: bool,
     ev_map: CandidateEvidenceMap,
+    is_open_category: bool = False,
 ) -> CriterionEvaluation:
     norm = _norm_text(raw_feature)
     crit_id = f"{'excluded' if negated else priority}_feature:{norm}"
@@ -379,7 +385,153 @@ def _evaluate_feature_criterion(
     for probe in probes:
         if probe and re.search(rf"(?<!\w){re.escape(probe)}(?!\w)", searchable):
             return _finish(True, ev_text=probe, src="title+aspects+short_description")
+    if is_open_category and not negated and priority == "hard" and translated is None:
+        return CriterionEvaluation(
+            criterion_id=crit_id,
+            criterion_label=raw_feature,
+            priority="soft",
+            status="unknown",
+            evidence=None,
+            source_field=None,
+            insufficient_information=True,
+            note="Atributo em PT-BR sem tradução literal cadastrada; avaliado via similaridade semântica E5.",
+        )
     return _finish(None)
+
+
+_OPEN_ACCESSORY_CATEGORY_MARKERS: tuple[str, ...] = (
+    "cases, covers & skins",
+    "screen protectors",
+    "chargers & cradles",
+    "cables & adapters",
+    "replacement parts",
+    "manuals & resources",
+    "empty boxes",
+)
+_USER_ACCESSORY_INTENT_TOKENS: tuple[str, ...] = (
+    "capa",
+    "capinha",
+    "case",
+    "pelicula",
+    "carregador",
+    "cabo",
+    "adaptador",
+    "suporte",
+    "filtro",
+    "peca",
+    "reposicao",
+    "acessorio",
+)
+_OPEN_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "the",
+        "and",
+        "with",
+        "without",
+        "new",
+        "used",
+        "pro",
+        "max",
+        "mini",
+        "plus",
+        "para",
+        "com",
+        "sem",
+        "wireless",
+        "bluetooth",
+        "usb",
+        "portable",
+        "digital",
+        "electric",
+        "smart",
+    }
+)
+
+
+def _evaluate_open_category_criterion(
+    candidate: Candidate,
+    intent: UserIntent,
+    canonical_category: str,
+) -> CriterionEvaluation:
+    """Valida categorias abertas (fora do registro especialista) evitando acessórios avulsos."""
+    user_probe = _norm_text(f"{canonical_category} {intent.query}")
+    user_wants_accessory = any(tok in user_probe for tok in _USER_ACCESSORY_INTENT_TOKENS)
+
+    cand_cats_norm = [_norm_text(c) for c in candidate.categories if c.strip()]
+    cand_cats_joined = " | ".join(cand_cats_norm)
+    title_norm = _norm_text(candidate.title)
+
+    if not user_wants_accessory:
+        for acc_marker in _OPEN_ACCESSORY_CATEGORY_MARKERS:
+            if acc_marker in cand_cats_joined:
+                return CriterionEvaluation(
+                    criterion_id="hard:category",
+                    criterion_label=f"Categoria: {canonical_category}",
+                    priority="hard",
+                    status="not_satisfied",
+                    evidence=", ".join(candidate.categories),
+                    source_field="categories",
+                    note="Anúncio classificado em categoria de acessório/peça avulsa.",
+                )
+        if re.search(r"\b(?:case\s+only|box\s+only|empty\s+box|replacement\s+(?:filter|strap|cable|part))\b", title_norm):
+            return CriterionEvaluation(
+                criterion_id="hard:category",
+                criterion_label=f"Categoria: {canonical_category}",
+                priority="hard",
+                status="not_satisfied",
+                evidence=candidate.title,
+                source_field="title",
+                note="Título indica acessório ou caixa vazia, não o produto principal.",
+            )
+
+    expected_phrases: list[str] = []
+    mapped_en = translate_open_category_en(canonical_category)
+    if mapped_en:
+        expected_phrases.append(_norm_text(mapped_en))
+    clean_en = sanitize_open_search_query_en(intent.search_query_en)
+    if clean_en:
+        expected_phrases.append(_norm_text(clean_en))
+    for model in intent.models:
+        if model.strip():
+            expected_phrases.append(_norm_text(model))
+    expected_phrases.append(_norm_text(canonical_category))
+
+    keyword_tokens: list[str] = []
+    brand_norms = {_norm_text(b) for b in intent.brands}
+    for phrase in expected_phrases:
+        for tok in re.findall(r"[a-z0-9]{3,}", phrase):
+            if tok not in _OPEN_STOPWORDS and tok not in brand_norms and tok not in keyword_tokens:
+                keyword_tokens.append(tok)
+
+    for tok in keyword_tokens:
+        stem = tok[:-1] if len(tok) >= 5 and tok.endswith("s") else tok
+        if cand_cats_joined and re.search(rf"\b{re.escape(stem)}s?\b", cand_cats_joined):
+            return CriterionEvaluation(
+                criterion_id="hard:category",
+                criterion_label=f"Categoria: {canonical_category}",
+                priority="hard",
+                status="satisfied",
+                evidence=", ".join(candidate.categories),
+                source_field="categories",
+            )
+        if re.search(rf"\b{re.escape(stem)}s?\b", title_norm):
+            return CriterionEvaluation(
+                criterion_id="hard:category",
+                criterion_label=f"Categoria: {canonical_category}",
+                priority="hard",
+                status="satisfied",
+                evidence=candidate.title,
+                source_field="title",
+            )
+
+    return CriterionEvaluation(
+        criterion_id="hard:category",
+        criterion_label=f"Categoria: {canonical_category}",
+        priority="hard",
+        status="unknown",
+        insufficient_information=True,
+        note="Categoria aberta avaliada por similaridade semântica; termo exato não confirmado.",
+    )
 
 
 class EvidenceValidator:
@@ -415,42 +567,45 @@ class EvidenceValidator:
         evaluations: list[CriterionEvaluation] = []
 
         # --- HARD CONSTRAINTS ---
-        # 1. Categoria obrigatória
+        # 1. Categoria obrigatória (especialista para categorias do registro; universal para busca aberta)
         if canonical_category is not None:
-            cat_ev = ev_map.evidences.get("canonical_category")
-            if cat_ev is None:
-                evaluations.append(
-                    CriterionEvaluation(
-                        criterion_id="hard:category",
-                        criterion_label=f"Categoria: {canonical_category}",
-                        priority="hard",
-                        status="unknown",
-                        insufficient_information=True,
-                        note="Categoria não identificada nas evidências do anúncio.",
+            if cat_def is not None:
+                cat_ev = ev_map.evidences.get("canonical_category")
+                if cat_ev is None:
+                    evaluations.append(
+                        CriterionEvaluation(
+                            criterion_id="hard:category",
+                            criterion_label=f"Categoria: {canonical_category}",
+                            priority="hard",
+                            status="unknown",
+                            insufficient_information=True,
+                            note="Categoria não identificada nas evidências do anúncio.",
+                        )
                     )
-                )
-            elif _norm_text(str(cat_ev.value)) == _norm_text(canonical_category):
-                evaluations.append(
-                    CriterionEvaluation(
-                        criterion_id="hard:category",
-                        criterion_label=f"Categoria: {canonical_category}",
-                        priority="hard",
-                        status="satisfied",
-                        evidence=str(cat_ev.value),
-                        source_field=cat_ev.source_field,
+                elif _norm_text(str(cat_ev.value)) == _norm_text(canonical_category):
+                    evaluations.append(
+                        CriterionEvaluation(
+                            criterion_id="hard:category",
+                            criterion_label=f"Categoria: {canonical_category}",
+                            priority="hard",
+                            status="satisfied",
+                            evidence=str(cat_ev.value),
+                            source_field=cat_ev.source_field,
+                        )
                     )
-                )
+                else:
+                    evaluations.append(
+                        CriterionEvaluation(
+                            criterion_id="hard:category",
+                            criterion_label=f"Categoria: {canonical_category}",
+                            priority="hard",
+                            status="not_satisfied",
+                            evidence=str(cat_ev.value),
+                            source_field=cat_ev.source_field,
+                        )
+                    )
             else:
-                evaluations.append(
-                    CriterionEvaluation(
-                        criterion_id="hard:category",
-                        criterion_label=f"Categoria: {canonical_category}",
-                        priority="hard",
-                        status="not_satisfied",
-                        evidence=str(cat_ev.value),
-                        source_field=cat_ev.source_field,
-                    )
-                )
+                evaluations.append(_evaluate_open_category_criterion(candidate, intent, canonical_category))
 
         # 2. Marca exigida
         brand_ev = ev_map.evidences.get("brand")
@@ -630,8 +785,17 @@ class EvidenceValidator:
                 )
 
         # 6. Características obrigatórias e excluídas da intenção
+        is_open_cat = cat_def is None
         for feat in intent.required_features:
-            evaluations.append(_evaluate_feature_criterion(feat, priority="hard", negated=False, ev_map=ev_map))
+            evaluations.append(
+                _evaluate_feature_criterion(
+                    feat,
+                    priority="hard",
+                    negated=False,
+                    ev_map=ev_map,
+                    is_open_category=is_open_cat,
+                )
+            )
         for feat in intent.excluded_features:
             evaluations.append(_evaluate_feature_criterion(feat, priority="hard", negated=True, ev_map=ev_map))
 

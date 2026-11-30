@@ -34,15 +34,19 @@ flowchart TD
 
 ---
 
-## Categorias MVP e Perfis de Utilização
+## Categorias Especialistas e Busca Aberta
 
-| Categorias MVP (`catalog_profiles.json`) | Perfis de Utilização (`profile_id`) |
+O BuscaAI opera em modelo híbrido:
+- **4 Categorias Especialistas (`catalog_profiles.json`):** contam com extração estruturada profunda de hardware (`RAM`, `SSD`, `Hz`, resolução, painel, `ANC`, polegadas) e regras dedicadas por perfil.
+- **Busca Aberta Universal (qualquer produto da eBay):** consultas fora das 4 categorias especialistas (ex.: *cafeteira expresso*, *teclado mecânico*, *câmera*, *barraca de camping*, *tablet*, *mochila*) são traduzidas para EN-US via `search_query_en` / vocabulário determinístico e passam por validação universal (orçamento em `BRL`, marca exigida/excluída, condição funcional, bloqueio automático de capas/acessórios avulsos), deduplicação semântica E5 e reranking multicritério.
+
+| Categorias Especialistas (`catalog_profiles.json`) | Perfis de Utilização (`profile_id`) |
 | :--- | :--- |
 | **Notebooks** (`notebook`) | `best_value` — equilíbrio entre especificações, adequação e custo |
 | **Smartphones** (`smartphone`) | `best_performance` — prioriza desempenho e especificações comprovadas |
 | **Monitores** (`monitor`) | `lowest_price` — prioriza menor custo total sem assumir frete desconhecido |
 | **Headphones** (`fone de ouvido`) | `professional_use` — prioriza requisitos técnicos e reputação |
-| | `study` — equilibra custo, especificações e portabilidade por categoria |
+| *(+ Busca Aberta em qualquer categoria eBay)* | `study` — equilibra custo, especificações e portabilidade por categoria |
 | | `everyday_use` — equilíbrio prático entre condição, vendedor e custo |
 
 ---

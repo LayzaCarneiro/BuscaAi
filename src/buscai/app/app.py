@@ -47,8 +47,8 @@ SORT_OPTIONS: tuple[tuple[str, str], ...] = (
 QUICK_EXAMPLES: tuple[tuple[str, str], ...] = (
     ("💻 Notebook p/ programar", "notebook Lenovo 16GB RAM SSD 512GB até R$ 4.800 para programar"),
     ("🎧 Fone Bluetooth ANC", "fone de ouvido bluetooth com cancelamento de ruído ANC até R$ 1.800"),
-    ("🖥️ Monitor 27\" 144Hz", "monitor 27 polegadas IPS 144Hz até R$ 2.200"),
-    ("📱 Smartphone 5G", "smartphone 5G 256GB até R$ 3.500"),
+    ("☕ Cafeteira Expresso", "cafeteira expresso inox até R$ 1.800"),
+    ("⌨️ Teclado Mecânico", "teclado mecânico sem fio Logitech até R$ 900"),
 )
 
 st.set_page_config(

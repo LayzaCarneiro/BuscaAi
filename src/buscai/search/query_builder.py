@@ -274,7 +274,143 @@ _FEATURE_PHRASE_TRANSLATIONS: tuple[tuple[str, str], ...] = (
     ("gps", "GPS"),
     ("tws", "TWS"),
     ("rgb", "RGB"),
+    ("aco inoxidavel", "stainless steel"),
+    ("aco inox", "stainless steel"),
+    ("inox", "stainless steel"),
+    ("mecanico", "mechanical"),
+    ("mecanica", "mechanical"),
+    ("impermeavel", "waterproof"),
+    ("ergonomico", "ergonomic"),
+    ("ergonomica", "ergonomic"),
+    ("recarregavel", "rechargeable"),
+    ("automatico", "automatic"),
+    ("automatica", "automatic"),
+    ("compacto", "compact"),
+    ("compacta", "compact"),
+    ("digital", "digital"),
 )
+
+OPEN_CATEGORY_EN_MAP: dict[str, str] = {
+    "teclado mecanico": "mechanical keyboard",
+    "teclado": "keyboard",
+    "mouse gamer": "gaming mouse",
+    "mouse": "mouse",
+    "tablet": "tablet",
+    "ipad": "iPad",
+    "smartwatch": "smartwatch",
+    "relogio inteligente": "smartwatch",
+    "relogio": "watch",
+    "camera fotografica": "digital camera",
+    "camera digital": "digital camera",
+    "camera mirrorless": "mirrorless camera",
+    "camera": "digital camera",
+    "lente": "camera lens",
+    "drone": "camera drone",
+    "console": "video game console",
+    "videogame": "video game console",
+    "video game": "video game console",
+    "placa de video": "graphics card",
+    "gpu": "graphics card",
+    "processador": "CPU processor",
+    "smart tv": "smart TV",
+    "televisao": "smart TV",
+    "tv": "smart TV",
+    "projetor": "projector",
+    "caixa de som": "bluetooth speaker",
+    "soundbar": "soundbar",
+    "microfone": "microphone",
+    "webcam": "webcam",
+    "roteador": "WiFi router",
+    "impressora": "printer",
+    "leitor digital": "e-reader",
+    "e-reader": "e-reader",
+    "kindle": "Kindle",
+    "mesa digitalizadora": "drawing tablet",
+    "cafeteira expresso": "espresso machine",
+    "cafeteira": "coffee maker",
+    "moedor de cafe": "coffee grinder",
+    "fritadeira eletrica": "air fryer",
+    "air fryer": "air fryer",
+    "aspirador robo": "robot vacuum",
+    "robo aspirador": "robot vacuum",
+    "aspirador de po": "vacuum cleaner",
+    "cadeira ergonomica": "ergonomic office chair",
+    "cadeira de escritorio": "office chair",
+    "cadeira gamer": "gaming chair",
+    "cadeira": "chair",
+    "mochila": "backpack",
+    "mala de viagem": "luggage suitcase",
+    "tenis": "running shoes",
+    "bicicleta": "bicycle",
+    "patinete eletrico": "electric scooter",
+    "violao": "acoustic guitar",
+    "guitarra": "electric guitar",
+    "perfume": "perfume",
+    "oculos de sol": "sunglasses",
+    "furadeira": "power drill",
+    "parafusadeira": "cordless screwdriver",
+    "barbeador": "electric shaver",
+    "secador de cabelo": "hair dryer",
+}
+
+_EN_SUBJECTIVE_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "good",
+        "best",
+        "cheap",
+        "cheapest",
+        "affordable",
+        "nice",
+        "great",
+        "awesome",
+        "budget",
+        "for",
+        "usd",
+        "brl",
+        "eur",
+        "dollars",
+        "dollar",
+        "reais",
+    }
+)
+_EN_PRICE_CLAUSE_RE = re.compile(
+    r"(?:\b(?:under|below|up\s+to|max|around|over|above)\s*\$?\s*\d[\d.,]*(?:\s*(?:USD|BRL|EUR|dollars?|reais))?\b|"
+    r"(?:US\$|R\$|\$|USD|BRL|EUR)\s*\d[\d.,]*|\b\d[\d.,]*\s*(?:USD|BRL|dollars?|reais)\b)",
+    re.IGNORECASE,
+)
+
+
+def translate_open_category_en(category_pt: str | None) -> str | None:
+    """Traduz categorias comuns fora do MVP para EN-US de forma determinística."""
+    if not category_pt:
+        return None
+    norm = _norm_key(category_pt)
+    if not norm:
+        return None
+    direct = OPEN_CATEGORY_EN_MAP.get(norm)
+    if direct is not None:
+        return direct
+    for alias_pt, term_en in sorted(OPEN_CATEGORY_EN_MAP.items(), key=lambda kv: -len(kv[0])):
+        if _contains_whole_phrase(norm, alias_pt):
+            return term_en
+    return None
+
+
+def sanitize_open_search_query_en(raw_en: str | None) -> str | None:
+    """Higieniza search_query_en extraída pelo LLM removendo valores monetários e adjetivos subjetivos."""
+    if not raw_en or not isinstance(raw_en, str):
+        return None
+    without_prices = _EN_PRICE_CLAUSE_RE.sub(" ", raw_en)
+    tokens: list[str] = []
+    for tok in without_prices.strip().split():
+        clean_tok = tok.strip(" ,.;:!?()[]{}\"'")
+        if not clean_tok or not clean_tok.isascii():
+            continue
+        if clean_tok.casefold() in _EN_SUBJECTIVE_STOPWORDS:
+            continue
+        tokens.append(clean_tok)
+    joined = _dedupe_tokens(tokens)
+    return joined if joined else None
 
 _SYNONYM_EXPANSIONS: dict[str, str] = {
     "noise cancelling": "ANC",
@@ -309,8 +445,12 @@ _INCH_RE = re.compile(
 _HZ_RE = re.compile(
     r"^(?:(?:tela|monitor|taxa(?:\s+de\s+atualizacao)?)\s+(?:de\s+)?)?(\d+)\s*hz$"
 )
+_PERSONS_RE = re.compile(r"^(?:para\s+|de\s+|ate\s+)?(\d+)\s*(?:pessoas?|lugares?)$")
+_LITERS_RE = re.compile(r"^(?:de\s+|com\s+|pelo\s+menos\s+)?(\d+(?:[.,]\d+)?)\s*(?:litros?|l)$")
+_VOLTS_RE = re.compile(r"^(?:de\s+)?(110|127|220|240)\s*(?:volts?|v)$")
+_BAR_RE = re.compile(r"^(?:de\s+|com\s+|pelo\s+menos\s+)?(\d+)\s*bar(?:es)?$")
 _BATTERY_MAH_RE = re.compile(r"^(?:bateria\s+(?:de\s+)?)?(\d{3,5})\s*mah$")
-_WATTS_RE = re.compile(r"^(\d+)\s*w(?:atts?)?$")
+_WATTS_RE = re.compile(r"^(?:de\s+|com\s+|pelo\s+menos\s+)?(\d+)\s*w(?:atts?)?$")
 _COMPAT_PREFIX_RE = re.compile(r"^compativel\s+com\s+")
 _CONTROLLED_TECH_CODE_RE = re.compile(
     r"^(?:"
@@ -430,6 +570,22 @@ def _translate_feature_en(raw_feature: str) -> tuple[str | None, str | None]:
     watts_match = _WATTS_RE.match(norm_no_compat)
     if watts_match:
         return f"{watts_match.group(1)}W", None
+
+    persons_match = _PERSONS_RE.match(norm_no_compat)
+    if persons_match:
+        return f"{persons_match.group(1)} person", None
+
+    liters_match = _LITERS_RE.match(norm_no_compat)
+    if liters_match:
+        return f"{_format_num(liters_match.group(1))}L", None
+
+    volts_match = _VOLTS_RE.match(norm_no_compat)
+    if volts_match:
+        return f"{volts_match.group(1)}V", None
+
+    bar_match = _BAR_RE.match(norm_no_compat)
+    if bar_match:
+        return f"{bar_match.group(1)} bar", None
 
     for pt_phrase, en_term in _FEATURE_PHRASE_TRANSLATIONS:
         if norm_no_compat == pt_phrase:
@@ -593,13 +749,26 @@ class QueryBuilder:
             category_ids = self._category_id_map.get(_norm_key(spec.canonical_id), ())
 
         category_term_en = self._pick_category_term(intent, spec)
-        primary_q_text = self._compose_query_text(
-            brands=intent.brands,
-            models=intent.models,
-            category_term_en=category_term_en,
-            feature_terms=req_terms,
-            fallback_query=intent.query,
-        )
+        open_query_en = sanitize_open_search_query_en(intent.search_query_en) if spec is None else None
+        if spec is None and category_term_en is None:
+            category_term_en = translate_open_category_en(canonical_category or intent.query)
+
+        if spec is None and open_query_en:
+            primary_q_text = self._compose_query_text(
+                brands=intent.brands,
+                models=intent.models,
+                category_term_en=open_query_en,
+                feature_terms=req_terms,
+                fallback_query=open_query_en,
+            )
+        else:
+            primary_q_text = self._compose_query_text(
+                brands=intent.brands,
+                models=intent.models,
+                category_term_en=category_term_en,
+                feature_terms=req_terms,
+                fallback_query=intent.query,
+            )
 
         # Nota sobre inclusividade de preço: a Browse API interpreta `price:[lo..hi]`
         # com fronteiras inclusivas; preservamos `max_inclusive` / `min_inclusive` em

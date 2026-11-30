@@ -63,6 +63,8 @@ CATEGORIES = [
     ("📱", "Smartphones", "smartphone 5G 256GB até R$ 3.500"),
     ("🖥️", "Monitores", "monitor 27 pol IPS 144Hz até R$ 2.200"),
     ("🎧", "Fones de Ouvido", "fone de ouvido bluetooth com ANC até R$ 1.800"),
+    ("📷", "Câmeras & Drones", "câmera digital mirrorless 4K até R$ 4.500"),
+    ("☕", "Casa & Cozinha", "cafeteira expresso inox até R$ 1.800"),
 ]
 
 HOW_IT_WORKS = [
@@ -170,8 +172,8 @@ def categories_box() -> str:
     return _h(
         f"""
         <div class="bw box">
-        <div class="box-h">Categorias</div>
-        <ul>{items}</ul>
+        <div class="box-h">Destaques &amp; Busca Livre</div>
+        <ul>{items}<li><span class="ico">✨</span>{_link("Qualquer outro produto...", SEARCH_HREF)}</li></ul>
         </div>
         """
     )

@@ -150,10 +150,18 @@ class UserIntent(BaseModel):
         min_length=1,
         description="Short semantic search query, without inventing facts.",
     )
+    search_query_en: Optional[str] = Field(
+        default=None,
+        description=(
+            "Concise English (EN-US) product search keywords for eBay US marketplace "
+            "(e.g. 'espresso machine', 'wireless mechanical keyboard', 'Garmin GPS smartwatch'), "
+            "excluding numeric price bounds, currency, and subjective adjectives. Null if clarification_needed is true."
+        ),
+    )
     clarification_needed: bool = False
     clarification_question: Optional[str] = None
 
-    @field_validator("category", "condition", "clarification_question", mode="before")
+    @field_validator("category", "condition", "clarification_question", "search_query_en", mode="before")
     @classmethod
     def _clean_optional_fields(cls, value: object) -> Optional[str]:
         return _clean_optional_text(value)

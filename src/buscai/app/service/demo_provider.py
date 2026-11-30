@@ -16,7 +16,7 @@ from buscai.orchestration import OrchestrationDependencies, SearchOrchestrator
 from buscai.pricing import CurrencyConverter, FixedEnvExchangeRateProvider
 from buscai.ranking.pipeline import RankingPipeline
 from buscai.search.models import Candidate, SearchQuery, SearchResponse, SellerInfo, ShippingInfo
-from buscai.search.query_builder import QueryBuilder
+from buscai.search.query_builder import OPEN_CATEGORY_EN_MAP, QueryBuilder, translate_open_category_en
 from buscai.search.quota import QuotaGuard, RequestCallBudget
 from buscai.semantic.embeddings import DeterministicStubEmbeddingProvider, EmbeddingService
 from buscai.semantic.pipeline import SemanticSearchProcessor
@@ -116,17 +116,25 @@ class DemoIntentExtractor:
         lowered = combined.casefold()
 
         detected_category: str | None = None
+        open_query_en: str | None = None
         for category, keywords in _CATEGORY_KEYWORDS:
             if any(kw in lowered for kw in keywords):
                 detected_category = category
                 break
 
         if detected_category is None:
+            for alias_pt, term_en in sorted(OPEN_CATEGORY_EN_MAP.items(), key=lambda kv: -len(kv[0])):
+                if re.search(rf"\b{re.escape(alias_pt)}\b", lowered):
+                    detected_category = alias_pt
+                    open_query_en = term_en
+                    break
+
+        if detected_category is None:
             return UserIntent(
                 category=None,
                 clarification_needed=True,
                 clarification_question=(
-                    "Qual categoria você procura (notebook, smartphone, monitor ou fone de ouvido) "
+                    "Qual produto você procura (ex.: notebook, smartphone, cafeteira expresso, câmera, teclado...) "
                     "e qual é o seu orçamento aproximado em R$?"
                 ),
                 query=user_text.strip(),
@@ -177,6 +185,9 @@ class DemoIntentExtractor:
             if max_price is not None
             else PriceConstraint()
         )
+        if open_query_en is None:
+            open_query_en = translate_open_category_en(detected_category)
+
         return UserIntent(
             category=detected_category,
             price=price_constraint,
@@ -186,6 +197,7 @@ class DemoIntentExtractor:
             required_features=features,
             condition=condition,
             query=combined[:300],
+            search_query_en=open_query_en,
         )
 
 
@@ -501,15 +513,43 @@ class DemoSearchBackend:
 
         q_lower = query.query_text.casefold()
         if any(k in q_lower for k in ("headphone", "earbud", "wh-1000", "soundcore", "jbl", "fone")):
-            bucket = "fone de ouvido"
+            candidates = self._catalog["fone de ouvido"]
         elif any(k in q_lower for k in ("monitor", "display", "ultragear", "ultrasharp")):
-            bucket = "monitor"
+            candidates = self._catalog["monitor"]
         elif any(k in q_lower for k in ("smartphone", "cell phone", "iphone", "galaxy", "motorola")):
-            bucket = "smartphone"
+            candidates = self._catalog["smartphone"]
+        elif any(k in q_lower for k in ("laptop", "notebook", "ideapad", "inspiron", "zenbook", "thinkpad")):
+            candidates = self._catalog["notebook"]
         else:
-            bucket = "notebook"
-
-        candidates = self._catalog[bucket]
+            label = query.query_text.strip().title() or "Product"
+            candidates = (
+                Candidate(
+                    item_id="demo-open-501",
+                    source="demo_ebay",
+                    title=f"{label} Pro Edition — Factory Sealed",
+                    price=Decimal("169.00"),
+                    currency="USD",
+                    condition="New",
+                    categories=(label,),
+                    item_web_url="https://www.ebay.com/itm/110000000501",
+                    seller=SellerInfo(username="global_store_us", feedback_percentage=Decimal("99.5"), feedback_score=6200),
+                    shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=5),
+                    details_loaded=True,
+                ),
+                Candidate(
+                    item_id="demo-open-502",
+                    source="demo_ebay",
+                    title=f"{label} Standard Edition",
+                    price=Decimal("119.00"),
+                    currency="USD",
+                    condition="New",
+                    categories=(label,),
+                    item_web_url="https://www.ebay.com/itm/110000000502",
+                    seller=SellerInfo(username="prime_deals_hub", feedback_percentage=Decimal("98.9"), feedback_score=2800),
+                    shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=6),
+                    details_loaded=True,
+                ),
+            )
         return SearchResponse(
             candidates=candidates[: query.limit],
             total_estimated=len(candidates),
