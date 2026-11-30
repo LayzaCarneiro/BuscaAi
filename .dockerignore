@@ -35,8 +35,10 @@ tests/
 postman/
 data/predictions_*.jsonl
 AUDITORIA.md
+MELHORIAS_E_ATUALIZACOES.md
 RUNBOOK_OPERACIONAL.md
 src/buscai/app
+.streamlit
 .vscode
 .idea
 .agents

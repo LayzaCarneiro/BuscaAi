@@ -1,0 +1,569 @@
+"""Provedores sintéticos determinísticos para o modo Demo Offline da interface Streamlit.
+
+Permite exercitar 100% do pipeline real do BuscaAI (QueryBuilder -> Deduplicação
+Semântica -> Validação por Evidências -> Relaxamento -> Reranking Multicritério
+-> Explicabilidade PT-BR) sem consumir cotas externas nem exigir chaves de API.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from decimal import Decimal
+
+from buscai.catalog_registry import load_default_registry
+from buscai.orchestration import OrchestrationDependencies, SearchOrchestrator
+from buscai.pricing import CurrencyConverter, FixedEnvExchangeRateProvider
+from buscai.ranking.pipeline import RankingPipeline
+from buscai.search.models import Candidate, SearchQuery, SearchResponse, SellerInfo, ShippingInfo
+from buscai.search.query_builder import QueryBuilder
+from buscai.search.quota import QuotaGuard, RequestCallBudget
+from buscai.semantic.embeddings import DeterministicStubEmbeddingProvider, EmbeddingService
+from buscai.semantic.pipeline import SemanticSearchProcessor
+from buscai.validation.pipeline import ValidationPipeline
+from userintent.schema import PriceConstraint, UserIntent
+
+_CATEGORY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("notebook", ("notebook", "notebooks", "laptop", "laptops", "macbook", "thinkpad", "ideapad", "ultrabook")),
+    ("smartphone", ("smartphone", "smartphones", "celular", "celulares", "iphone", "galaxy", "motorola", "xiaomi")),
+    ("monitor", ("monitor", "monitores", "tela ips", "ultrawide", "144hz", "165hz", "display 4k")),
+    ("fone de ouvido", ("fone", "fones", "headphone", "headphones", "headset", "earbuds", "bluetooth anc", "airpods")),
+)
+
+_KNOWN_BRANDS: tuple[str, ...] = (
+    "Lenovo",
+    "Dell",
+    "ASUS",
+    "Acer",
+    "Apple",
+    "HP",
+    "Samsung",
+    "Motorola",
+    "Xiaomi",
+    "LG",
+    "AOC",
+    "Sony",
+    "JBL",
+    "Anker",
+    "Bose",
+)
+
+_FEATURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("32GB RAM", re.compile(r"\b32\s*gb(?:\s*de)?\s*ram\b", re.IGNORECASE)),
+    ("16GB RAM", re.compile(r"\b16\s*gb(?:\s*de)?\s*ram\b", re.IGNORECASE)),
+    ("8GB RAM", re.compile(r"\b8\s*gb(?:\s*de)?\s*ram\b", re.IGNORECASE)),
+    ("1TB SSD", re.compile(r"\b1\s*tb(?:\s*de)?\s*(?:ssd)?\b", re.IGNORECASE)),
+    ("512GB SSD", re.compile(r"\b512\s*gb(?:\s*de)?\s*(?:ssd)?\b", re.IGNORECASE)),
+    ("256GB", re.compile(r"\b256\s*gb\b", re.IGNORECASE)),
+    ("ANC", re.compile(r"\b(?:anc|cancelamento\s+de\s+ru[ií]do)\b", re.IGNORECASE)),
+    ("Bluetooth", re.compile(r"\bbluetooth\b", re.IGNORECASE)),
+    ("144Hz", re.compile(r"\b(?:144|165)\s*hz\b", re.IGNORECASE)),
+    ("4K", re.compile(r"\b4k\b", re.IGNORECASE)),
+    ("IPS", re.compile(r"\bips\b", re.IGNORECASE)),
+    ("OLED", re.compile(r"\boled\b", re.IGNORECASE)),
+    ("5G", re.compile(r"\b5g\b", re.IGNORECASE)),
+)
+
+_USE_CASE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("programação", re.compile(r"\b(?:programar|programa[çc][aã]o|dev|desenvolvimento)\b", re.IGNORECASE)),
+    ("estudos", re.compile(r"\b(?:estudar|estudo|estudos|faculdade|universidade)\b", re.IGNORECASE)),
+    ("trabalho", re.compile(r"\b(?:trabalho|trabalhar|escrit[oó]rio|home\s*office|profissional)\b", re.IGNORECASE)),
+    ("jogos", re.compile(r"\b(?:jogar|jogo|jogos|gamer|gaming)\b", re.IGNORECASE)),
+    ("uso diário", re.compile(r"\b(?:dia\s+a\s+dia|cotidiano|uso\s+di[aá]rio)\b", re.IGNORECASE)),
+)
+
+_BUDGET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?:at[eé]|no\s+m[aá]ximo|abaixo\s+de|menos\s+de|or[çc]amento(?:\s+de)?|teto(?:\s+de)?)\s*"
+        r"(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+|\d+(?:[.,]\d{1,2})?)",
+        re.IGNORECASE,
+    ),
+    re.compile(r"r\$\s*(\d{1,3}(?:\.\d{3})+|\d+(?:[.,]\d{1,2})?)", re.IGNORECASE),
+    re.compile(r"(\d{1,3}(?:\.\d{3})+|\d+)\s*reais\b", re.IGNORECASE),
+)
+
+
+def _parse_brl_amount(raw: str) -> float | None:
+    cleaned = raw.strip()
+    if "," in cleaned:
+        cleaned = cleaned.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"\d{1,3}(?:\.\d{3})+", cleaned):
+        cleaned = cleaned.replace(".", "")
+    try:
+        val = float(cleaned)
+    except ValueError:
+        return None
+    return val if val > 0 else None
+
+
+class DemoIntentExtractor:
+    """Extrator determinístico offline compatível com o protocolo de IntentExtractor."""
+
+    def extract(
+        self,
+        user_text: str,
+        *,
+        conversation_history: Sequence[Mapping[str, str]] | None = None,
+        request_id: str | None = None,
+    ) -> UserIntent:
+        user_turns: list[str] = []
+        if conversation_history:
+            for turn in conversation_history:
+                if turn.get("role") == "user" and turn.get("content"):
+                    user_turns.append(str(turn["content"]).strip())
+        user_turns.append(user_text.strip())
+        combined = " ".join(t for t in user_turns if t)
+        lowered = combined.casefold()
+
+        detected_category: str | None = None
+        for category, keywords in _CATEGORY_KEYWORDS:
+            if any(kw in lowered for kw in keywords):
+                detected_category = category
+                break
+
+        if detected_category is None:
+            return UserIntent(
+                category=None,
+                clarification_needed=True,
+                clarification_question=(
+                    "Qual categoria você procura (notebook, smartphone, monitor ou fone de ouvido) "
+                    "e qual é o seu orçamento aproximado em R$?"
+                ),
+                query=user_text.strip(),
+            )
+
+        # Se o usuário mandou apenas o nome da categoria no 1º turno sem detalhes nem orçamento, pede refinamento.
+        word_count = len(combined.split())
+        max_price: float | None = None
+        for pattern in _BUDGET_PATTERNS:
+            matches = list(pattern.finditer(combined))
+            if matches:
+                # Usa a menção mais recente de orçamento (suporta refinamento multi-turn).
+                parsed = _parse_brl_amount(matches[-1].group(1))
+                if parsed is not None:
+                    max_price = parsed
+                    break
+
+        features = [label for label, pat in _FEATURE_PATTERNS if pat.search(combined)]
+        use_cases = [label for label, pat in _USE_CASE_PATTERNS if pat.search(combined)]
+        brands: list[str] = []
+        excluded_brands: list[str] = []
+        for brand in _KNOWN_BRANDS:
+            b_low = brand.casefold()
+            if re.search(rf"\b(?:sem|exceto|menos|n[aã]o\s+quero)\s+{re.escape(b_low)}\b", lowered):
+                excluded_brands.append(brand)
+            elif re.search(rf"\b{re.escape(b_low)}\b", lowered):
+                brands.append(brand)
+
+        if not conversation_history and word_count <= 2 and max_price is None and not features and not brands:
+            return UserIntent(
+                category=detected_category,
+                clarification_needed=True,
+                clarification_question=(
+                    f"Ótimo! Para buscar o melhor {detected_category}, qual é o seu orçamento máximo em R$ "
+                    "e para qual finalidade pretende usar?"
+                ),
+                query=combined,
+            )
+
+        condition: str | None = None
+        if re.search(r"\bnovo[s]?\b", lowered):
+            condition = "novo"
+        elif re.search(r"\b(?:recondicionado|refurbished)\b", lowered):
+            condition = "recondicionado"
+
+        price_constraint = (
+            PriceConstraint(max_price=max_price, currency="BRL", is_hard_constraint=True)
+            if max_price is not None
+            else PriceConstraint()
+        )
+        return UserIntent(
+            category=detected_category,
+            price=price_constraint,
+            brands=brands,
+            excluded_brands=excluded_brands,
+            use_cases=use_cases,
+            required_features=features,
+            condition=condition,
+            query=combined[:300],
+        )
+
+
+def _demo_catalog() -> dict[str, tuple[Candidate, ...]]:
+    return {
+        "notebook": (
+            Candidate(
+                item_id="demo-nb-101",
+                source="demo_ebay",
+                title="Lenovo IdeaPad Slim 5 14 Ryzen 7 16GB RAM 512GB SSD IPS Laptop",
+                price=Decimal("689.00"),
+                currency="USD",
+                condition="New",
+                brand="Lenovo",
+                model="IdeaPad Slim 5",
+                categories=("Laptops & Netbooks", "notebook"),
+                aspects={
+                    "Brand": ("Lenovo",),
+                    "RAM Size": ("16 GB",),
+                    "SSD Capacity": ("512 GB",),
+                    "Screen Size": ("14 in",),
+                    "Processor": ("AMD Ryzen 7",),
+                },
+                item_web_url="https://www.ebay.com/itm/110000000101",
+                seller=SellerInfo(username="tech_direct_us", feedback_percentage=Decimal("99.4"), feedback_score=4820),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=5),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-nb-102",
+                source="demo_ebay",
+                title="Lenovo IdeaPad Slim 5 14in AMD Ryzen 7 16GB 512GB SSD Notebook",
+                price=Decimal("715.00"),
+                currency="USD",
+                condition="New",
+                brand="Lenovo",
+                model="IdeaPad Slim 5",
+                categories=("Laptops & Netbooks", "notebook"),
+                aspects={
+                    "Brand": ("Lenovo",),
+                    "RAM Size": ("16 GB",),
+                    "SSD Capacity": ("512 GB",),
+                    "Screen Size": ("14 in",),
+                    "Processor": ("AMD Ryzen 7",),
+                },
+                item_web_url="https://www.ebay.com/itm/110000000102",
+                seller=SellerInfo(username="laptop_outlet_ny", feedback_percentage=Decimal("98.6"), feedback_score=1950),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=6),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-nb-103",
+                source="demo_ebay",
+                title="Dell Inspiron 15 3530 Intel Core i7 16GB RAM 512GB SSD FHD",
+                price=Decimal("645.00"),
+                currency="USD",
+                condition="New",
+                brand="Dell",
+                model="Inspiron 15 3530",
+                categories=("Laptops & Netbooks", "notebook"),
+                aspects={
+                    "Brand": ("Dell",),
+                    "RAM Size": ("16 GB",),
+                    "SSD Capacity": ("512 GB",),
+                    "Screen Size": ("15.6 in",),
+                    "Processor": ("Intel Core i7",),
+                },
+                item_web_url="https://www.ebay.com/itm/110000000103",
+                seller=SellerInfo(username="dell_authorized_reseller", feedback_percentage=Decimal("99.1"), feedback_score=9100),
+                shipping=ShippingInfo(free_shipping=False, cost=Decimal("22.00"), currency="USD", estimated_max_days=7),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-nb-104",
+                source="demo_ebay",
+                title="Acer Aspire 5 15.6 Core i5 8GB RAM 512GB SSD Windows 11",
+                price=Decimal("449.00"),
+                currency="USD",
+                condition="New",
+                brand="Acer",
+                model="Aspire 5",
+                categories=("Laptops & Netbooks", "notebook"),
+                aspects={
+                    "Brand": ("Acer",),
+                    "RAM Size": ("8 GB",),
+                    "SSD Capacity": ("512 GB",),
+                    "Screen Size": ("15.6 in",),
+                },
+                item_web_url="https://www.ebay.com/itm/110000000104",
+                seller=SellerInfo(username="value_pc_store", feedback_percentage=Decimal("98.9"), feedback_score=2300),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=5),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-nb-105",
+                source="demo_ebay",
+                title="ASUS Zenbook 14 OLED Intel Core Ultra 7 32GB RAM 1TB SSD",
+                price=Decimal("1080.00"),
+                currency="USD",
+                condition="New",
+                brand="ASUS",
+                model="Zenbook 14 OLED",
+                categories=("Laptops & Netbooks", "notebook"),
+                aspects={
+                    "Brand": ("ASUS",),
+                    "RAM Size": ("32 GB",),
+                    "SSD Capacity": ("1 TB",),
+                    "Screen Size": ("14 in",),
+                    "Features": ("OLED",),
+                },
+                item_web_url="https://www.ebay.com/itm/110000000105",
+                seller=SellerInfo(username="pro_computing_hub", feedback_percentage=Decimal("99.7"), feedback_score=6400),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=4),
+                details_loaded=True,
+            ),
+        ),
+        "smartphone": (
+            Candidate(
+                item_id="demo-sp-201",
+                source="demo_ebay",
+                title="Samsung Galaxy S24 5G 256GB Unlocked Smartphone Marble Gray",
+                price=Decimal("599.00"),
+                currency="USD",
+                condition="New",
+                brand="Samsung",
+                model="Galaxy S24",
+                categories=("Cell Phones & Smartphones", "smartphone"),
+                aspects={
+                    "Brand": ("Samsung",),
+                    "Storage Capacity": ("256 GB",),
+                    "RAM": ("8 GB",),
+                    "Connectivity": ("5G", "Bluetooth", "NFC"),
+                    "Lock Status": ("Factory Unlocked",),
+                },
+                item_web_url="https://www.ebay.com/itm/110000000201",
+                seller=SellerInfo(username="mobile_world_usa", feedback_percentage=Decimal("99.3"), feedback_score=11200),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=4),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-sp-202",
+                source="demo_ebay",
+                title="Motorola Edge 50 Fusion 5G 256GB 12GB RAM Dual SIM Unlocked",
+                price=Decimal("369.00"),
+                currency="USD",
+                condition="New",
+                brand="Motorola",
+                model="Edge 50 Fusion",
+                categories=("Cell Phones & Smartphones", "smartphone"),
+                aspects={
+                    "Brand": ("Motorola",),
+                    "Storage Capacity": ("256 GB",),
+                    "RAM": ("12 GB",),
+                    "Connectivity": ("5G", "Bluetooth"),
+                    "Lock Status": ("Factory Unlocked",),
+                },
+                item_web_url="https://www.ebay.com/itm/110000000202",
+                seller=SellerInfo(username="smart_wireless_deals", feedback_percentage=Decimal("98.8"), feedback_score=3400),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=6),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-sp-203",
+                source="demo_ebay",
+                title="Apple iPhone 15 5G 256GB Unlocked Black",
+                price=Decimal("749.00"),
+                currency="USD",
+                condition="New",
+                brand="Apple",
+                model="iPhone 15",
+                categories=("Cell Phones & Smartphones", "smartphone"),
+                aspects={
+                    "Brand": ("Apple",),
+                    "Storage Capacity": ("256 GB",),
+                    "Connectivity": ("5G", "Bluetooth", "NFC"),
+                    "Lock Status": ("Factory Unlocked",),
+                },
+                item_web_url="https://www.ebay.com/itm/110000000203",
+                seller=SellerInfo(username="apple_certified_depot", feedback_percentage=Decimal("99.6"), feedback_score=8700),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=4),
+                details_loaded=True,
+            ),
+        ),
+        "monitor": (
+            Candidate(
+                item_id="demo-mn-301",
+                source="demo_ebay",
+                title="LG UltraGear 27GP850-B 27in QHD IPS 165Hz 144Hz 1ms Gaming Monitor",
+                price=Decimal("279.00"),
+                currency="USD",
+                condition="New",
+                brand="LG",
+                model="27GP850-B",
+                categories=("Monitors", "monitor"),
+                aspects={
+                    "Brand": ("LG",),
+                    "Screen Size": ("27 in",),
+                    "Refresh Rate": ("165 Hz", "144 Hz"),
+                    "Display Type": ("IPS LED",),
+                    "Maximum Resolution": ("2560 x 1440",),
+                },
+                item_web_url="https://www.ebay.com/itm/110000000301",
+                seller=SellerInfo(username="display_masters", feedback_percentage=Decimal("99.5"), feedback_score=5300),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=5),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-mn-302",
+                source="demo_ebay",
+                title="Dell UltraSharp U2723QE 27in 4K UHD IPS USB-C Hub Monitor",
+                price=Decimal("469.00"),
+                currency="USD",
+                condition="New",
+                brand="Dell",
+                model="U2723QE",
+                categories=("Monitors", "monitor"),
+                aspects={
+                    "Brand": ("Dell",),
+                    "Screen Size": ("27 in",),
+                    "Refresh Rate": ("60 Hz",),
+                    "Display Type": ("IPS Black",),
+                    "Maximum Resolution": ("3840 x 2160 (4K)",),
+                },
+                item_web_url="https://www.ebay.com/itm/110000000302",
+                seller=SellerInfo(username="office_pro_displays", feedback_percentage=Decimal("99.2"), feedback_score=4100),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=5),
+                details_loaded=True,
+            ),
+        ),
+        "fone de ouvido": (
+            Candidate(
+                item_id="demo-hp-401",
+                source="demo_ebay",
+                title="Sony WH-1000XM5 Wireless Noise Canceling ANC Bluetooth Headphones",
+                price=Decimal("298.00"),
+                currency="USD",
+                condition="New",
+                brand="Sony",
+                model="WH-1000XM5",
+                categories=("Headphones", "fone de ouvido"),
+                aspects={
+                    "Brand": ("Sony",),
+                    "Connectivity": ("Bluetooth", "USB-C"),
+                    "Features": ("Active Noise Cancellation", "ANC", "Built-in Microphone"),
+                    "Form Factor": ("Headband",),
+                },
+                item_web_url="https://www.ebay.com/itm/110000000401",
+                seller=SellerInfo(username="audio_avenue_official", feedback_percentage=Decimal("99.6"), feedback_score=14200),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=4),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-hp-402",
+                source="demo_ebay",
+                title="Anker Soundcore Space Q45 Adaptive ANC Wireless Bluetooth Headphones",
+                price=Decimal("119.00"),
+                currency="USD",
+                condition="New",
+                brand="Anker",
+                model="Space Q45",
+                categories=("Headphones", "fone de ouvido"),
+                aspects={
+                    "Brand": ("Anker",),
+                    "Connectivity": ("Bluetooth",),
+                    "Features": ("Active Noise Cancellation", "ANC", "Multipoint"),
+                    "Form Factor": ("Over-Ear",),
+                },
+                item_web_url="https://www.ebay.com/itm/110000000402",
+                seller=SellerInfo(username="anker_outlet_us", feedback_percentage=Decimal("99.4"), feedback_score=9800),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=5),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-hp-403",
+                source="demo_ebay",
+                title="JBL Tune 770NC Adaptive Noise Cancelling Wireless Bluetooth Over-Ear",
+                price=Decimal("99.00"),
+                currency="USD",
+                condition="New",
+                brand="JBL",
+                model="Tune 770NC",
+                categories=("Headphones", "fone de ouvido"),
+                aspects={
+                    "Brand": ("JBL",),
+                    "Connectivity": ("Bluetooth",),
+                    "Features": ("Active Noise Cancellation", "ANC"),
+                    "Form Factor": ("Over-Ear",),
+                },
+                item_web_url="https://www.ebay.com/itm/110000000403",
+                seller=SellerInfo(username="sound_gear_express", feedback_percentage=Decimal("98.7"), feedback_score=3100),
+                shipping=ShippingInfo(free_shipping=False, cost=Decimal("12.00"), currency="USD", estimated_max_days=7),
+                details_loaded=True,
+            ),
+        ),
+    }
+
+
+class DemoSearchBackend:
+    """Backend sintético em memória compatível com SearchBackend (zero rede/disco)."""
+
+    def __init__(self) -> None:
+        self._catalog = _demo_catalog()
+
+    def search(
+        self,
+        query: SearchQuery,
+        *,
+        budget: RequestCallBudget | None = None,
+        request_id: str | None = None,
+    ) -> SearchResponse:
+        if budget is not None:
+            budget.search_calls_used += 1
+
+        q_lower = query.query_text.casefold()
+        if any(k in q_lower for k in ("headphone", "earbud", "wh-1000", "soundcore", "jbl", "fone")):
+            bucket = "fone de ouvido"
+        elif any(k in q_lower for k in ("monitor", "display", "ultragear", "ultrasharp")):
+            bucket = "monitor"
+        elif any(k in q_lower for k in ("smartphone", "cell phone", "iphone", "galaxy", "motorola")):
+            bucket = "smartphone"
+        else:
+            bucket = "notebook"
+
+        candidates = self._catalog[bucket]
+        return SearchResponse(
+            candidates=candidates[: query.limit],
+            total_estimated=len(candidates),
+            limit=query.limit,
+            offset=0,
+            calls_used=1,
+        )
+
+    def get_item_details(
+        self,
+        item_id: str,
+        *,
+        marketplace_id: str | None = None,
+        budget: RequestCallBudget | None = None,
+        request_id: str | None = None,
+    ) -> Candidate | None:
+        if budget is not None:
+            budget.get_item_calls_used += 1
+        for group in self._catalog.values():
+            for cand in group:
+                if cand.item_id == item_id:
+                    return cand
+        return None
+
+
+def build_demo_orchestrator(
+    *,
+    usd_brl_rate: Decimal = Decimal("5.50"),
+    rate_updated_at: str = "demo",
+) -> tuple[SearchOrchestrator, CurrencyConverter]:
+    """Constrói um SearchOrchestrator completo usando dados sintéticos em memória."""
+    converter = CurrencyConverter(
+        FixedEnvExchangeRateProvider(
+            rate=usd_brl_rate,
+            updated_at=rate_updated_at,
+            source="demo_fixed_rate",
+        )
+    )
+    registry = load_default_registry()
+    query_builder = QueryBuilder(currency_converter=converter)
+    backend = DemoSearchBackend()
+    embedding_service = EmbeddingService(DeterministicStubEmbeddingProvider())
+    deps = OrchestrationDependencies(
+        extractor=DemoIntentExtractor(),
+        query_builder=query_builder,
+        search_backend=backend,
+        semantic_processor=SemanticSearchProcessor(embedding_service),
+        validation_pipeline=ValidationPipeline(
+            registry=registry,
+            currency_converter=converter,
+            search_backend=backend,
+            query_builder=query_builder,
+        ),
+        ranking_pipeline=RankingPipeline(converter=converter, profile_registry=registry),
+        quota_guard=QuotaGuard(),
+    )
+    return SearchOrchestrator(deps), converter

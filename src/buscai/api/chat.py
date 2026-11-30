@@ -217,6 +217,9 @@ def _build_success_message(search_response: SearchResponseSchema) -> str:
     highlights = search_response.products[:3]
     for group in highlights:
         summary = group.explanation.summary.strip()
+        dup_prefix = f"{group.canonical_title} — "
+        if summary.startswith(dup_prefix):
+            summary = summary[len(dup_prefix) :].strip()
         unknown_note = (
             " (aprovado com informações incompletas no anúncio)"
             if group.approval_state == "approved_with_unknowns"

@@ -1,17 +1,11 @@
-"""Blocos HTML reutilizáveis (cada função devolve uma string para st.markdown).
+"""Componentes HTML limpos e escaneáveis da interface Web 1.0 do BuscaAI."""
 
-O HTML é compactado por `_h` porque o Markdown do Streamlit trata linhas
-indentadas ou em branco como código/parágrafo e quebra o layout.
-
-Navegação: os links usam query params (`?page=busca`) com `target="_self"`.
-Isso recarrega o app, então só serve para entrar em uma tela; dentro de uma
-tela a troca é feita por `st.session_state.page`.
-"""
 from __future__ import annotations
 
 import html
-import math
 from decimal import Decimal
+from typing import Any
+from urllib.parse import quote
 
 CART_SVG = (
     '<svg viewBox="0 0 64 48" width="{w}" height="{h}" shape-rendering="crispEdges" aria-hidden="true">'
@@ -27,78 +21,126 @@ CART_SVG = (
 
 HOME_HREF = "?page=home"
 SEARCH_HREF = "?page=busca"
+RESULTS_HREF = "?page=resultados"
+
+PROFILE_LABELS: dict[str, str] = {
+    "best_value": "Custo-Benefício",
+    "best_performance": "Desempenho",
+    "lowest_price": "Menor Preço",
+    "professional_use": "Uso Profissional",
+    "study": "Estudos",
+    "everyday_use": "Uso Diário",
+}
+
+CRITERION_PT_LABELS: dict[str, str] = {
+    "cost_value": "Custo-benefício",
+    "budget_fit": "Adequação ao orçamento",
+    "technical_fit": "Requisitos técnicos",
+    "seller_reliability": "Reputação do vendedor",
+    "condition_quality": "Condição do produto",
+    "portability": "Portabilidade",
+    "logistics": "Frete e entrega",
+    "semantic_relevance": "Relevância semântica",
+}
+
+CONDITION_PT_LABELS: dict[str, str] = {
+    "new": "Novo",
+    "brand new": "Novo",
+    "open box": "Caixa aberta",
+    "new other (see details)": "Caixa aberta",
+    "used": "Usado",
+    "pre-owned": "Usado",
+    "certified - refurbished": "Recondicionado",
+    "excellent - refurbished": "Recondicionado",
+    "very good - refurbished": "Recondicionado",
+    "good - refurbished": "Recondicionado",
+    "seller refurbished": "Recondicionado",
+    "refurbished": "Recondicionado",
+}
 
 CATEGORIES = [
-    ("💻", "Informática"),
-    ("📺", "Eletrônicos"),
-    ("📖", "Livros"),
-    ("🏠", "Casa &amp; Decoração"),
-    ("⚽", "Esportes"),
-    ("👕", "Moda"),
-    ("🎮", "Games"),
+    ("💻", "Notebooks", "notebook 16GB RAM SSD 512GB até R$ 4.500 para programar"),
+    ("📱", "Smartphones", "smartphone 5G 256GB até R$ 3.500"),
+    ("🖥️", "Monitores", "monitor 27 pol IPS 144Hz até R$ 2.200"),
+    ("🎧", "Fones de Ouvido", "fone de ouvido bluetooth com ANC até R$ 1.800"),
 ]
-BENEFITS = [
-    "Recomendações personalizadas",
-    "Comparação inteligente",
-    "Melhores preços",
-    "Compra segura",
+
+HOW_IT_WORKS = [
+    ("1", "Descreva o produto, uso e valor máximo em português."),
+    ("2", "Validamos as especificações reais e descartamos anúncios fora do critério."),
+    ("3", "Ordenamos as melhores ofertas com explicação clara."),
 ]
-NAV = [
-    ("Home", HOME_HREF),
-    ("Como Funciona", "#"),
-    ("Categorias", "#"),
-    ("Recomendações", "#"),
-    ("Contato", "#"),
-    ("Ajuda", "#"),
-]
-QUICK_LINKS = [
-    ("🔍", "Busque", SEARCH_HREF),
-    ("📖", "Compare", "#"),
-    ("⭐", "Recomende", "#"),
-    ("📊", "Economize", "#"),
-]
+
 BUSCAAI = "BuscaAI"
 BUSCAAI_ALL_CAPS = "BUSCAAI"
+
+CURRENCY_SYMBOLS = {"BRL": "R$", "USD": "US$", "EUR": "€"}
+CATEGORY_ICONS = {
+    "notebook": "💻",
+    "smartphone": "📱",
+    "monitor": "🖥️",
+    "fone de ouvido": "🎧",
+}
 
 
 def _h(markup: str) -> str:
     return "".join(line.strip() for line in markup.splitlines())
 
 
-def _burst(spikes: int, r_out: float = 50.0, r_in: float = 41.0) -> str:
-    pts = []
-    for i in range(spikes * 2):
-        ang = math.pi * i / spikes - math.pi / 2
-        r = r_out if i % 2 == 0 else r_in
-        pts.append(f"{50 + r * math.cos(ang):.1f}% {50 + r * math.sin(ang):.1f}%")
-    return "polygon(" + ",".join(pts) + ")"
-
-
 def _text(value: str) -> str:
-    """Texto do usuário/agente para dentro do HTML (escapa e preserva quebras)."""
+    """Escapa texto dinâmico preservando quebras de linha e cifrões literais."""
     safe = html.escape(value, quote=True).replace("$", "&#36;")
     return safe.replace("\n", "<br>")
 
 
-def _link(label: str, href: str) -> str:
-    return f'<a href="{href}" target="_self">{label}</a>'
+def _safe_http_url(url: str | None) -> str | None:
+    if not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if cleaned.startswith(("http://", "https://")):
+        return html.escape(cleaned, quote=True)
+    return None
 
 
-# ---------- Estrutura da página (comum a todas as telas) ----------
-def title_bar() -> str:
-    return _h(f'<div class="bleed titlebar">🛒<span>{BUSCAAI} - Guia de Compras Inteligente</span></div>')
+def _link(label: str, href: str, *, active: bool = False) -> str:
+    cls = ' class="nav-active"' if active else ""
+    return f'<a{cls} href="{href}" target="_self">{label}</a>'
 
 
-def site_header() -> str:
-    nav = "".join(_link(label, href) for label, href in NAV)
+def _short_status_pill(mode_label: str | None) -> str:
+    if not mode_label:
+        return ""
+    is_demo = "demo" in mode_label.casefold()
+    dot = '<span class="dot-demo">●</span>' if is_demo else '<span class="dot-live">●</span>'
+    text = "Modo Demo" if is_demo else "Catálogo ao vivo"
+    return f'<span class="status-pill">{dot}{text}</span>'
+
+
+# ---------- Cabeçalho e Rodapé enxutos ----------
+def title_bar(mode_label: str | None = None) -> str:
+    return _h(
+        f'<div class="bleed titlebar">'
+        f'<div class="titlebar-left">🛒<span>{BUSCAAI} - Guia de Compras</span></div>'
+        f"{_short_status_pill(mode_label)}</div>"
+    )
+
+
+def site_header(active_page: str = "home", *, has_results: bool = False) -> str:
+    nav_items = [
+        _link("Início", HOME_HREF, active=(active_page == "home")),
+        _link("Buscar", SEARCH_HREF, active=(active_page == "busca")),
+    ]
+    if has_results or active_page == "resultados":
+        nav_items.append(_link("Resultados", RESULTS_HREF, active=(active_page == "resultados")))
+
     return _h(
         f"""
         <div class="bw">
         <div class="site-head">
-        <div class="brand">{CART_SVG.format(w=62, h=46)}
-        <div><div class="brand-name">{BUSCAAI_ALL_CAPS}</div><div class="brand-tag">Sua busca termina aqui!</div></div></div>
-        <nav class="site-nav">{nav}</nav>
-        <div class="seal"><span style="font-size:26px">🔒</span><div><b>COMPRA SEGURA</b>Seus dados protegidos</div></div>
+        <a class="brand" href="{HOME_HREF}" target="_self">{CART_SVG.format(w=52, h=38)}
+        <div><div class="brand-name">{BUSCAAI_ALL_CAPS}</div><div class="brand-tag">Comparador Semântico de Produtos</div></div></a>
+        <nav class="site-nav">{"".join(nav_items)}</nav>
+        <div class="seal"><b>✔</b>Ofertas verificadas por evidência</div>
         </div>
         <div class="rule"></div>
         </div>
@@ -106,132 +148,81 @@ def site_header() -> str:
     )
 
 
-def header() -> str:
-    """Barra de título + cabeçalho do site (colados no topo da página)."""
-    return title_bar() + site_header()
-
-
-def rule() -> str:
-    return '<div class="rule"></div>'
-
-
-def footer_badges() -> str:
-    return _h(
-        """
-        <div class="bw badges">
-        <div class="badge"><span style="font-size:30px">🛡️</span><div>SITE BLINDADO<small>AUDITADO 24 HORAS</small></div></div>
-        <div class="badge cards"><span>ACEITAMOS</span>
-        <span><span class="chip visa">VISA</span><span class="chip mc">MasterCard</span><span class="chip amex">AMEX</span></span></div>
-        <div class="badge"><span style="font-size:30px">🚚</span><div>ENTREGA PARA TODO BRASIL<small>Rápido e seguro!</small></div></div>
-        <div class="badge"><span style="font-size:30px">🧑‍💼</span><div>ATENDIMENTO ONLINE<small><a href="#">Dúvidas? Clique aqui!</a></small></div></div>
-        </div>
-        """
-    )
-
-
-def footer_bar() -> str:
-    sep = '<span class="sep">|</span>'
-    return _h(
-        '<div class="bleed footbar">'
-        f"{BUSCAAI} © 2001 - Todos os direitos reservados{sep}Política de Privacidade"
-        f"{sep}Termos de Uso{sep}Trabalhe Conosco</div>"
-    )
+def header(mode_label: str | None = None, *, active_page: str = "home", has_results: bool = False) -> str:
+    return title_bar(mode_label) + site_header(active_page, has_results=has_results)
 
 
 def footer() -> str:
-    """Selos + barra azul. A classe `footer-block` faz o CSS empurrá-lo para a base."""
-    return _h(f'<div class="footer-block">{rule()}{footer_badges()}{footer_bar()}</div>')
+    sep = '<span class="sep">·</span>'
+    return _h(
+        '<div class="footer-block"><div class="bleed footbar">'
+        f"{BUSCAAI}{sep}Busca Semântica &amp; Recomendação Explicável"
+        f"{sep}Valores em R&#36; são estimativas cambiais sem impostos de importação</div></div>"
+    )
 
 
 # ---------- Tela: Home ----------
 def categories_box() -> str:
     items = "".join(
-        f'<li><span class="ico">{icon}</span>{_link(name, "#")}</li>' for icon, name in CATEGORIES
+        f'<li><span class="ico">{icon}</span>{_link(name, f"{SEARCH_HREF}&amp;q={quote(sample)}")}</li>'
+        for icon, name, sample in CATEGORIES
     )
     return _h(
         f"""
-        <div class="bw box fill">
+        <div class="bw box">
         <div class="box-h">Categorias</div>
-        <ul>{items}<li>&raquo;&nbsp;{_link("Ver todas", "#")}</li></ul>
-        </div>
-        """
-    )
-
-
-def benefits_box() -> str:
-    items = "".join(f'<li><span class="tick">✔</span><span>{b}</span></li>' for b in BENEFITS)
-    return _h(
-        f"""
-        <div class="box benefits">
-        <div class="box-h">Por que usar o {BUSCAAI}?</div>
         <ul>{items}</ul>
         </div>
         """
     )
 
 
-def promo_burst() -> str:
-    clip = _burst(14)
-    return _h(
-        f"""
-        <div class="burst-wrap"><div class="burst" style="clip-path:{clip}">
-        <div class="burst-in" style="clip-path:{clip}">PROMOÇÕES<br>TODOS OS DIAS!</div></div></div>
-        """
+def how_it_works_box() -> str:
+    items = "".join(
+        f'<li><span class="step-num">{num}</span><span>{_text(desc)}</span></li>'
+        for num, desc in HOW_IT_WORKS
     )
-
-
-def hero() -> str:
-    cart = CART_SVG.format(w=52, h=38)
     return _h(
         f"""
-        <div class="hero">
-        <div class="hero-title"><span>{BUSCAAI}</span>{cart}</div>
-        <div class="hero-sub">Guia de Compras Inteligente<br>Sistema Semântico de Recomendação</div>
+        <div class="box">
+        <div class="box-h">Como funciona</div>
+        <ul>{items}</ul>
         </div>
         """
     )
 
 
-def cta_button() -> str:
-    return _h(f'<div class="bw cta-wrap"><a class="btn" href="{SEARCH_HREF}" target="_self">🔍 Buscar produtos</a></div>')
-
-
-def quick_links() -> str:
-    links = "".join(
-        f'<span><span class="ico">{icon}</span>{_link(label, href)}</span>' for icon, label, href in QUICK_LINKS
-    )
-    return _h(f'<div class="bw quick">{links}</div>')
-
-
-def novo_strip() -> str:
-    clip = _burst(9, 50, 38)
-    return _h(
-        f"""
-        <div class="bw strip"><div class="novo" style="clip-path:{clip}">NOVO!</div>
-        <b>Agora com recomendações ainda mais inteligentes!</b> &nbsp; <a href="#">Saiba mais</a></div>
-        """
-    )
-
-
 def home_body() -> str:
-    """Corpo da home: 3 colunas que se esticam até o footer."""
+    cart = CART_SVG.format(w=48, h=35)
     return _h(
         f"""
         <div class="home-grid">
-        <div class="col-left">{categories_box()}</div>
-        <div class="stage">{hero()}{quick_links()}{novo_strip()}</div>
-        <div class="col-right">{benefits_box()}{promo_burst()}</div>
+        <div>{categories_box()}</div>
+        <div class="bw stage">
+          <div class="hero-title"><span>{BUSCAAI}</span>{cart}</div>
+          <div class="hero-sub">
+            Conte o que você precisa em português e receba recomendações reais,
+            filtradas pelos seus critérios e explicadas sem rodeios.
+          </div>
+          <div><a class="btn" href="{SEARCH_HREF}" target="_self">🔍 Começar a buscar</a></div>
+          <div class="home-tip">
+            <b>Dica:</b> você pode informar marca, especificações e orçamento na mesma frase —
+            ex.: <i>"notebook Lenovo 16GB RAM até R&#36; 4.500 para programar"</i>.
+          </div>
+        </div>
+        <div>{how_it_works_box()}</div>
         </div>
         """
     )
 
 
 # ---------- Tela: Busca ----------
-def window_header(title: str) -> str:
-    return f'<div class="win-h">{_text(title)}</div>'
+def window_header(title: str, meta: str | None = None) -> str:
+    right = f'<span class="win-meta">{_text(meta)}</span>' if meta else ""
+    return f'<div class="win-h"><span>{_text(title)}</span>{right}</div>'
 
 
-def chat_log(messages: list[dict], typing: bool = False) -> str:
+def chat_log(messages: list[dict[str, str]], typing: bool = False) -> str:
     rows = []
     for m in messages:
         role = "user" if m["role"] == "user" else "agent"
@@ -242,57 +233,39 @@ def chat_log(messages: list[dict], typing: bool = False) -> str:
     if typing:
         rows.append(
             f'<div class="msg agent"><div class="bubble"><span class="who">{BUSCAAI}</span>'
-            'Analisando seu pedido<span class="dots"><i></i><i></i><i></i></span></div></div>'
+            'Buscando e validando ofertas<span class="dots"><i></i><i></i><i></i></span></div></div>'
         )
     if rows:
         inner = f'<div class="chat-inner">{"".join(rows)}</div>'
     else:
         inner = (
-            '<div class="chat-empty">Conte em poucas palavras o que você procura: '
-            "o produto, para que vai usar e quanto quer gastar.</div>"
+            '<div class="chat-empty">'
+            "<b>O que você procura hoje?</b>"
+            "<small>Descreva o produto, como pretende usar e até quanto quer gastar, "
+            "ou escolha um dos atalhos abaixo.</small>"
+            "</div>"
         )
     return _h(f'<div class="chat-scroll">{inner}</div>')
 
 
-# ---------- Provisório ----------
 def placeholder_box(title: str, text: str) -> str:
     return _h(
         f"""
-        <div class="page-fill"><div class="box" style="width:100%;max-width:520px">
+        <div class="page-fill"><div class="box" style="width:100%;max-width:460px">
         <div class="box-h">{_text(title)}</div>
-        <div style="padding:16px;font-size:15px">{_text(text)}</div>
+        <div style="padding:16px;font-size:14px">{_text(text)}</div>
         </div></div>
         """
     )
 
 
-# ---------- Tela: Resultados ----------
-CURRENCY_SYMBOLS = {"BRL": "R$", "USD": "US$", "EUR": "€"}
-ATTR_LABELS = {
-    "brand": "Marca",
-    "rating": "Avaliação",
-    "stock": "Estoque",
-    "warranty": "Garantia",
-    "warrantyinformation": "Garantia",
-    "shipping": "Frete",
-    "shippinginformation": "Frete",
-    "availabilitystatus": "Disponibilidade",
-    "discountpercentage": "Desconto",
-    "weight": "Peso",
-    "sku": "SKU",
-    "tags": "Tags",
-}
-HIDDEN_ATTRS = {"description", "thumbnail", "image", "images", "reviews", "dimensions", "meta", "id", "title"}
-MAX_ATTRS = 6
-
-
+# ---------- Utilitários monetários e de ordenação ----------
 def currency_symbol(code: str | None) -> str:
     code = (code or "").upper()
     return CURRENCY_SYMBOLS.get(code, code)
 
 
 def format_money(value: Decimal | float | int | str, currency: str | None = None) -> str:
-    """1234.5 -> 'R$ 1.234,50' (formato brasileiro)."""
     number = Decimal(str(value)).quantize(Decimal("0.01"))
     text = f"{number:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
     return f"{currency_symbol(currency)} {text}".strip()
@@ -302,159 +275,310 @@ def _plural(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
 
-def _format_attr(key: str, value: object) -> str | None:
-    """Valor de atributo em texto curto; None se não for algo simples de mostrar."""
-    if value is None or value == "" or isinstance(value, dict):
+def effective_group_price_brl(group: Any) -> Decimal | None:
+    sb = getattr(group, "score_breakdown", None)
+    if sb is not None and getattr(sb, "total_cost_brl", None) is not None:
+        return Decimal(str(sb.total_cost_brl))
+    offers = getattr(group, "offers", None) or []
+    if offers:
+        rep = offers[0]
+        est = getattr(rep, "estimated_price_brl", None)
+        if est is not None and getattr(est, "amount", None) is not None:
+            return Decimal(str(est.amount))
+        if getattr(rep, "currency", None) == "BRL" and getattr(rep, "price", None) is not None:
+            return Decimal(str(rep.price))
+    if hasattr(group, "price") and getattr(group, "price") is not None:
+        return Decimal(str(group.price))
+    return None
+
+
+def effective_seller_pct(group: Any) -> float:
+    offers = getattr(group, "offers", None) or []
+    if offers and offers[0].seller and offers[0].seller.feedback_percentage is not None:
+        return float(offers[0].seller.feedback_percentage)
+    return 0.0
+
+
+def _translate_condition(raw_cond: str | None) -> str | None:
+    if not raw_cond:
         return None
-    if isinstance(value, bool):
-        return "Sim" if value else "Não"
-    if isinstance(value, (list, tuple)):
-        if not all(isinstance(v, (str, int, float)) for v in value):
-            return None
-        text = ", ".join(str(v) for v in value)
-    elif isinstance(value, float):
-        text = f"{value:.1f}".replace(".", ",") if key.lower() == "rating" else f"{value:g}".replace(".", ",")
-        if key.lower() == "rating":
-            text += " ★"
-    else:
-        text = str(value)
-    return text if len(text) <= 60 else text[:57] + "..."
+    cleaned = raw_cond.strip()
+    return CONDITION_PT_LABELS.get(cleaned.casefold(), cleaned)
 
 
-def _attr_label(key: str) -> str:
-    return ATTR_LABELS.get(key.lower(), key.replace("_", " ").strip().capitalize())
-
-
-def _thumbnail(attrs: dict) -> str:
-    """Miniatura do produto: usa a URL do catálogo (se houver) ou um ícone."""
-    url = attrs.get("thumbnail") or attrs.get("image")
-    if isinstance(url, str) and url.startswith(("http://", "https://")):
-        return f'<img src="{html.escape(url, quote=True)}" alt="" loading="lazy">'
-    return "🛒"
-
-def _resolve_textcompl_by_label(lb, text):
-    match lb:
-        case "Desconto":
-            return text + "%"
-        case "Avaliação":
-            return text + " ★"
-        case _:
-            return text
-
-def product_row(product, index: int = 0) -> str:
-    attrs = dict(getattr(product, "attributes", None) or {})
-    items = []
-    for key, value in attrs.items():
-        if key.lower() in HIDDEN_ATTRS:
+def _build_xray_drawer(group: Any, score_pct: int) -> str:
+    criteria = getattr(group.score_breakdown, "criteria", None) or []
+    active_rows: list[str] = []
+    for crit in criteria:
+        if not crit.available or crit.effective_weight <= 0 or crit.normalized_score is None:
             continue
-        shown = _format_attr(key, value)
-        if shown is not None:
-            label = _text(_attr_label(key))
-            text = _resolve_textcompl_by_label(label, _text(shown))
-            items.append(f'<span class="attr"><b>{label}:</b> {text}</span>')
-        if len(items) >= MAX_ATTRS:
+        label = CRITERION_PT_LABELS.get(crit.name, crit.name)
+        sub_pct = int(round(float(crit.normalized_score) * 100))
+        weight_pct = int(round(float(crit.effective_weight) * 100))
+        active_rows.append(
+            f'<div class="crit-mini-row">'
+            f"<span>{_text(label)} <small>({weight_pct}% do peso)</small></span>"
+            f"<b>{sub_pct}/100</b></div>"
+        )
+    for trade in (group.explanation.tradeoffs or [])[:2]:
+        active_rows.append(f'<div class="crit-mini-row"><span>⚖ {_text(trade)}</span><span></span></div>')
+
+    if not active_rows:
+        return ""
+    return (
+        f'<details class="retro-details">'
+        f"<summary>▸ Detalhes da avaliação ({score_pct}/100)</summary>"
+        f'<div class="details-box">{"".join(active_rows)}</div>'
+        f"</details>"
+    )
+
+
+def _build_offers_drawer(offers: list[Any]) -> str:
+    if len(offers) <= 1:
+        return ""
+    rows: list[str] = []
+    for off in offers[:5]:
+        price_txt = (
+            format_money(off.estimated_price_brl.amount, "BRL")
+            if off.estimated_price_brl is not None
+            else format_money(off.price, off.currency)
+        )
+        cond_txt = _translate_condition(off.condition) or "—"
+        seller_txt = off.seller.username if off.seller and off.seller.username else "Vendedor eBay"
+        prefix = "★ " if off.is_best_offer_in_group else ""
+        safe_url = _safe_http_url(off.item_web_url)
+        link = (
+            f'<a href="{safe_url}" target="_blank" rel="noopener noreferrer">Abrir ↗</a>'
+            if safe_url
+            else ""
+        )
+        rows.append(
+            f'<div class="offer-cmp-row">'
+            f"<span><b>{_text(prefix + price_txt)}</b> · {_text(cond_txt)} · {_text(seller_txt)}</span>"
+            f"{link}</div>"
+        )
+    return (
+        f'<details class="retro-details">'
+        f"<summary>▸ Comparar as {len(offers)} ofertas deste produto</summary>"
+        f'<div class="details-box">{"".join(rows)}</div>'
+        f"</details>"
+    )
+
+
+def ranked_group_row(group: Any, index: int = 0) -> str:
+    """Card limpo e escaneável para um produto ranqueado."""
+    offers = list(getattr(group, "offers", None) or [])
+    rep = offers[0] if offers else None
+    cat = getattr(group, "detected_category", None) or ""
+    icon = CATEGORY_ICONS.get(cat.lower(), "🛒")
+
+    img_html = icon
+    if rep is not None:
+        safe_img = _safe_http_url(getattr(rep, "image_url", None))
+        if safe_img:
+            img_html = f'<img src="{safe_img}" alt="" loading="lazy">'
+
+    rank_num = getattr(group, "rank", index + 1)
+    is_top = rank_num == 1 and index == 0
+    rank_cls = "rank-tag gold" if is_top else "rank-tag"
+    rank_txt = "🏆 #1" if is_top else f"#{rank_num}"
+
+    score_pct = max(0, min(100, int(round(float(group.score_breakdown.final_score) * 100))))
+    strict = getattr(group, "approval_state", "") == "strictly_approved"
+    badge_html = (
+        '<span class="badge-inline">✔ Verificado</span>'
+        if strict
+        else '<span class="badge-inline partial">Dados parciais</span>'
+    )
+
+    meta_parts: list[str] = [badge_html]
+    if rep is not None:
+        cond_pt = _translate_condition(rep.condition)
+        if cond_pt:
+            meta_parts.append(_text(cond_pt))
+        if rep.brand:
+            meta_parts.append(_text(rep.brand))
+        if rep.shipping and rep.shipping.known:
+            if rep.shipping.free_shipping:
+                meta_parts.append("Frete grátis")
+            elif rep.shipping.cost is not None:
+                meta_parts.append(f"Frete {_text(format_money(rep.shipping.cost, rep.shipping.currency or 'USD'))}")
+        if rep.seller and rep.seller.known and rep.seller.feedback_percentage is not None:
+            pct = f"{Decimal(str(rep.seller.feedback_percentage)):.1f}".replace(".", ",")
+            meta_parts.append(f"Vendedor {_text(pct)}%")
+    offer_count = getattr(group, "offer_count", len(offers))
+    if offer_count > 1:
+        meta_parts.append(f"<b>{offer_count} ofertas</b>")
+
+    sep_html = '<span class="meta-sep">·</span>'
+    meta_line = f'<div class="prod-meta">{sep_html.join(meta_parts)}</div>'
+
+    # Máximo de 2 pontos fortes objetivos + 1 alerta importante se houver
+    exp = group.explanation
+    hl_lines: list[str] = []
+    for reason in (exp.reasons or []):
+        if "custo total verificado" in reason.casefold() and len(exp.reasons) > 1:
+            continue
+        hl_lines.append(f'<div class="hl-item"><span class="hl-ok">✔</span>{_text(reason)}</div>')
+        if len(hl_lines) >= 2:
             break
+    if not hl_lines and exp.reasons:
+        hl_lines.append(f'<div class="hl-item"><span class="hl-ok">✔</span>{_text(exp.reasons[0])}</div>')
 
-    desc = attrs.get("description")
-    desc_html = ""
-    if isinstance(desc, str) and desc.strip():
-        short = desc.strip() if len(desc.strip()) <= 160 else desc.strip()[:157] + "..."
-        desc_html = f'<div class="prod-desc">{_text(short)}</div>'
+    important_warns = [*(exp.warnings or []), *(exp.missing_data or [])]
+    if important_warns:
+        hl_lines.append(f'<div class="hl-item"><span class="hl-warn">!</span>{_text(important_warns[0])}</div>')
+    highlights_html = f'<div class="prod-highlights">{"".join(hl_lines)}</div>' if hl_lines else ""
 
-    tags = []
-    if product.category:
-        tags.append(f'<span class="tag">{_text(str(product.category))}</span>')
-    if product.source:
-        tags.append(f'<span class="tag src">Fonte: {_text(str(product.source))}</span>')
+    safe_link = _safe_http_url(rep.item_web_url) if rep is not None else None
+    raw_title = group.canonical_title
+    short_title = raw_title if len(raw_title) <= 95 else raw_title[:92].rsplit(" ", 1)[0] + "..."
+    title_inner = (
+        f'<a href="{safe_link}" target="_blank" rel="noopener noreferrer">{_text(short_title)}</a>'
+        if safe_link
+        else _text(short_title)
+    )
 
-    alt = " alt" if index % 2 else ""
+    price_brl = effective_group_price_brl(group)
+    if price_brl is not None:
+        main_price = format_money(price_brl, "BRL")
+        sub_parts: list[str] = []
+        if rep is not None and rep.currency != "BRL":
+            sub_parts.append(f"est. {format_money(rep.price, rep.currency)}")
+        sub_parts.append("c/ frete" if group.score_breakdown.shipping_known else "frete à parte")
+        sub_price = " · ".join(sub_parts)
+    elif rep is not None:
+        main_price = format_money(rep.price, rep.currency)
+        sub_price = "preço original"
+    else:
+        main_price = "—"
+        sub_price = ""
+
+    link_btn = (
+        f'<a class="offer-btn" href="{safe_link}" target="_blank" rel="noopener noreferrer">Ver anúncio ↗</a>'
+        if safe_link
+        else ""
+    )
+
+    xray_html = _build_xray_drawer(group, score_pct)
+    offers_html = _build_offers_drawer(offers)
+    card_cls = "prod top-pick" if is_top else "prod"
+
     return _h(
         f"""
-        <div class="prod{alt}">
-        <div class="prod-img">{_thumbnail(attrs)}</div>
-        <div class="prod-main">
-        <div class="prod-title">{_text(product.title)}</div>
-        <div class="prod-tags">{"".join(tags)}</div>
-        {desc_html}
-        <div class="prod-attrs">{"".join(items)}</div>
-        </div>
-        <div class="prod-price"><div class="price">{_text(format_money(product.price, product.currency))}</div>
-        <small>Cód. {_text(str(product.id))}</small></div>
+        <div class="{card_cls}">
+          <div class="prod-thumb-wrap">
+            <div class="{rank_cls}">{rank_txt}</div>
+            <div class="prod-img">{img_html}</div>
+          </div>
+          <div class="prod-main">
+            <div class="prod-title">{title_inner}</div>
+            {meta_line}
+            {highlights_html}
+            <div style="display:flex;gap:14px;flex-wrap:wrap">{xray_html}{offers_html}</div>
+          </div>
+          <div class="prod-price">
+            <div class="price">{_text(main_price)}</div>
+            <div class="price-sub">{_text(sub_price)}</div>
+            <div class="score-wrap">
+              <div class="score-label">Nota {score_pct}/100</div>
+              <div class="score-bar"><div class="score-fill" style="width:{score_pct}%"></div></div>
+            </div>
+            {link_btn}
+          </div>
         </div>
         """
     )
 
 
 def results_panel(
-    page_products: list,
+    page_groups: list[Any],
     *,
     count: int,
-    loaded: int,
-    total_matches: int,
-    filtered: bool,
+    total_offers: int,
+    rejected_count: int = 0,
+    filtered: bool = False,
+    warnings: list[str] | None = None,
+    relaxations: list[Any] | None = None,
+    min_price_brl: Decimal | None = None,
     first_index: int = 0,
 ) -> str:
-    """Cabeçalho da janela + lista rolável com os produtos da página atual."""
-    header = (
-        f'<div class="win-h"><span>Resultados da busca</span>'
-        f'<span class="win-meta">{_plural(count, "produto", "produtos")}</span></div>'
+    del rejected_count, warnings  # mantidos na assinatura por compatibilidade; exibidos de forma limpa na barra lateral
+    meta_parts = [_plural(count, "produto", "produtos")]
+    if min_price_brl is not None and count > 0:
+        meta_parts.append(f"a partir de {format_money(min_price_brl, 'BRL')}")
+    elif total_offers > count:
+        meta_parts.append(_plural(total_offers, "oferta", "ofertas"))
+
+    header_html = (
+        f'<div class="win-h"><span>Recomendações Ordenadas</span>'
+        f'<span class="win-meta">{" · ".join(meta_parts)}</span></div>'
     )
-    note = ""
-    if total_matches > loaded:
-        note = (
-            f'<div class="res-note">O catálogo encontrou {total_matches} produtos; '
-            f"os {loaded} primeiros foram carregados.</div>"
-        )
-    if page_products:
-        body = "".join(product_row(p, first_index + i) for i, p in enumerate(page_products))
+
+    banner_html = ""
+    if relaxations:
+        fields = ", ".join(str(getattr(r, "field", "")) for r in relaxations if getattr(r, "field", ""))
+        if fields:
+            banner_html = (
+                f'<div class="res-banner">↺ Algumas preferências flexíveis ({_text(fields)}) '
+                "foram suavizadas para ampliar as opções; seus requisitos obrigatórios foram mantidos.</div>"
+            )
+
+    if page_groups:
+        body = "".join(ranked_group_row(g, first_index + i) for i, g in enumerate(page_groups))
     elif filtered:
         body = (
-            '<div class="res-empty">Nenhum produto nessa faixa de preço.<br>'
-            "Ajuste ou limpe os filtros ao lado.</div>"
+            '<div class="res-empty">Nenhum produto dentro dessa faixa de preço.<br>'
+            "Ajuste ou limpe o filtro ao lado.</div>"
         )
     else:
-        body = '<div class="res-empty">Nenhum produto encontrado para essa busca.</div>'
-    return _h(f'{header}<div class="res-scroll">{note}{body}</div>')
+        body = '<div class="res-empty">Nenhum produto elegível encontrado para essa busca.</div>'
+    return _h(f'{header_html}{banner_html}<div class="prod-list">{body}</div>')
 
 
 def page_info(start: int, end: int, count: int) -> str:
-    text = "Nenhum produto" if count == 0 else f"Exibindo {start}–{end} de {_plural(count, 'produto', 'produtos')}"
+    text = "Nenhum produto" if count == 0 else f"Mostrando {start}–{end} de {_plural(count, 'produto', 'produtos')}"
     return f'<div class="page-info">{text}</div>'
 
 
-def _price_phrase(criteria, currency: str | None) -> str | None:
-    lo, hi = getattr(criteria, "min_price", None), getattr(criteria, "max_price", None)
-    if lo is None and hi is None:
-        return None
-    if lo is not None and hi is not None:
-        text = f"entre {format_money(lo, currency)} e {format_money(hi, currency)}"
-    elif hi is not None:
-        prefix = "até" if getattr(criteria, "max_inclusive", True) else "abaixo de"
-        text = f"{prefix} {format_money(hi, currency)}"
-    else:
-        prefix = "a partir de" if getattr(criteria, "min_inclusive", True) else "acima de"
-        text = f"{prefix} {format_money(lo, currency)}"
-    return text if getattr(criteria, "price_is_hard", True) else f"{text} (flexível)"
+def search_summary_box(
+    search_resp: Any,
+    *,
+    applied_budget_brl: Decimal | None = None,
+    last_user_query: str | None = None,
+) -> str:
+    """Resumo lateral enxuto sem excesso de avisos repetidos."""
+    profile_code = getattr(search_resp, "profile_id", None) or ""
+    profile_label = PROFILE_LABELS.get(profile_code, profile_code or "Padrão")
+    cat = getattr(search_resp, "detected_category", None)
+    rate_info = getattr(search_resp, "exchange_rate_info", None)
 
-
-def criteria_summary(criteria, unapplied: tuple[str, ...] | list[str], currency: str | None) -> str:
-    """O que o agente entendeu do pedido (vem de IntentSearchCriteria)."""
     rows = [
-        ("Busca", criteria.query),
-        ("Categoria", criteria.category),
-        ("Preço", _price_phrase(criteria, currency)),
-        ("Marcas", ", ".join(criteria.brands)),
-        ("Sem as marcas", ", ".join(criteria.excluded_brands)),
-        ("Uso", ", ".join(criteria.use_cases)),
-        ("Perfil", ", ".join(criteria.profile_context)),
-        ("Exige", ", ".join(criteria.required_features)),
-        ("Prefere", ", ".join(criteria.preferred_features)),
-        ("Sem", ", ".join(criteria.excluded_features)),
+        ("Pedido:", last_user_query),
+        ("Categoria:", cat.capitalize() if isinstance(cat, str) else None),
+        ("Prioridade:", profile_label),
+        ("Teto:", format_money(applied_budget_brl, "BRL") if applied_budget_brl is not None else None),
+        (
+            "Filtrados:",
+            f"{search_resp.rejected_count} fora dos critérios"
+            if getattr(search_resp, "rejected_count", 0)
+            else None,
+        ),
     ]
     body = "".join(
-        f'<div class="crit-row"><b>{label}</b>{_text(str(value))}</div>' for label, value in rows if value
+        f'<div class="crit-row"><b>{_text(label)}</b>{_text(str(value))}</div>'
+        for label, value in rows
+        if value
     )
-    warn = ""
-    if unapplied:
-        warn = f'<div class="crit-warn"><b>Ainda não aplicado:</b> {_text(", ".join(unapplied))}</div>'
-    return _h(f'<div class="crit"><div class="crit-h">Sua busca</div><div class="crit-body">{body}{warn}</div></div>')
+
+    foot = ""
+    if rate_info is not None and getattr(rate_info, "rate", None) is not None:
+        foot = (
+            f'<div class="crit-foot">Câmbio estimado: US&#36; 1 = {_text(format_money(rate_info.rate, "BRL"))} '
+            "(não inclui tributos de importação).</div>"
+        )
+
+    return _h(
+        f'<div class="crit"><div class="crit-h">Resumo da Busca</div>'
+        f'<div class="crit-body">{body}{foot}</div></div>'
+    )

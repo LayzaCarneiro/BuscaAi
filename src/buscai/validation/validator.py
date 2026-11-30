@@ -614,6 +614,20 @@ class EvidenceValidator:
                             source_field=cond_ev.source_field,
                         )
                     )
+        else:
+            cond_ev = ev_map.evidences.get("condition_bucket")
+            if cond_ev is not None and cond_ev.value == "parts":
+                evaluations.append(
+                    CriterionEvaluation(
+                        criterion_id="hard:functional_condition",
+                        criterion_label="Condição funcional",
+                        priority="hard",
+                        status="not_satisfied",
+                        evidence=str(cond_ev.value),
+                        source_field=cond_ev.source_field,
+                        note="Anúncio indicado para peças, não testado ou com defeito.",
+                    )
+                )
 
         # 6. Características obrigatórias e excluídas da intenção
         for feat in intent.required_features:

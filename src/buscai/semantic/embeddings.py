@@ -247,7 +247,9 @@ class SentenceTransformerEmbeddingProvider:
                     f"Falha ao carregar modelo de embeddings ({type(exc).__name__})."
                 ) from exc
 
-            get_dim = getattr(loaded, "get_sentence_embedding_dimension", None)
+            get_dim = getattr(loaded, "get_embedding_dimension", None) or getattr(
+                loaded, "get_sentence_embedding_dimension", None
+            )
             if callable(get_dim):
                 detected = get_dim()
                 if isinstance(detected, int) and detected > 0 and detected != self._info.dimension:

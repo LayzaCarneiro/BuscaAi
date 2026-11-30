@@ -79,19 +79,26 @@ class _PMC(ctypes.Structure):
 
 
 def _get_rss_mb() -> float | None:
-    if os.name != "nt":
+    if os.name == "nt":
+        pmc = _PMC()
+        pmc.cb = ctypes.sizeof(_PMC)
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        ps = ctypes.windll.psapi
+        ps.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PMC), wintypes.DWORD]
+        ps.GetProcessMemoryInfo.restype = wintypes.BOOL
+        handle = k32.GetCurrentProcess()
+        if not ps.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
+            return None
+        return round(pmc.WorkingSetSize / (1024 * 1024), 2)
+    try:
+        import resource
+
+        usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        divisor = (1024 * 1024) if sys.platform == "darwin" else 1024
+        return round(float(usage) / divisor, 2)
+    except Exception:
         return None
-    pmc = _PMC()
-    pmc.cb = ctypes.sizeof(_PMC)
-    k32 = ctypes.windll.kernel32
-    k32.GetCurrentProcess.restype = wintypes.HANDLE
-    ps = ctypes.windll.psapi
-    ps.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PMC), wintypes.DWORD]
-    ps.GetProcessMemoryInfo.restype = wintypes.BOOL
-    handle = k32.GetCurrentProcess()
-    if not ps.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
-        return None
-    return round(pmc.WorkingSetSize / (1024 * 1024), 2)
 
 
 def _summarize_latencies(samples_ms: Sequence[float]) -> dict[str, Any]:
@@ -1006,22 +1013,27 @@ def test_phase4_performance_benchmarks_and_cold_start(
 ) -> None:
     """Mede cold start em subprocesso limpo (cache local) e benchmarks de inferência individual/lote."""
     probe_code = (
-        "import ctypes, json, time\n"
-        "from ctypes import wintypes\n"
-        "class PMC(ctypes.Structure):\n"
-        "    _fields_ = [('cb', wintypes.DWORD), ('PageFaultCount', wintypes.DWORD), "
+        "import json, os, sys, time\n"
+        "def rss():\n"
+        "    if os.name == 'nt':\n"
+        "        import ctypes\n"
+        "        from ctypes import wintypes\n"
+        "        class PMC(ctypes.Structure):\n"
+        "            _fields_ = [('cb', wintypes.DWORD), ('PageFaultCount', wintypes.DWORD), "
         "('PeakWorkingSetSize', ctypes.c_size_t), ('WorkingSetSize', ctypes.c_size_t), "
         "('QuotaPeakPagedPoolUsage', ctypes.c_size_t), ('QuotaPagedPoolUsage', ctypes.c_size_t), "
         "('QuotaPeakNonPagedPoolUsage', ctypes.c_size_t), ('QuotaNonPagedPoolUsage', ctypes.c_size_t), "
         "('PagefileUsage', ctypes.c_size_t), ('PeakPagefileUsage', ctypes.c_size_t)]\n"
-        "def rss():\n"
-        "    pmc = PMC(); pmc.cb = ctypes.sizeof(PMC)\n"
-        "    k32 = ctypes.windll.kernel32; k32.GetCurrentProcess.restype = wintypes.HANDLE\n"
-        "    ps = ctypes.windll.psapi\n"
-        "    ps.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(PMC), wintypes.DWORD]\n"
-        "    ps.GetProcessMemoryInfo.restype = wintypes.BOOL\n"
-        "    ps.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb)\n"
-        "    return round(pmc.WorkingSetSize / (1024 * 1024), 2)\n"
+        "        pmc = PMC(); pmc.cb = ctypes.sizeof(PMC)\n"
+        "        k32 = ctypes.windll.kernel32; k32.GetCurrentProcess.restype = wintypes.HANDLE\n"
+        "        ps = ctypes.windll.psapi\n"
+        "        ps.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(PMC), wintypes.DWORD]\n"
+        "        ps.GetProcessMemoryInfo.restype = wintypes.BOOL\n"
+        "        ps.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb)\n"
+        "        return round(pmc.WorkingSetSize / (1024 * 1024), 2)\n"
+        "    import resource\n"
+        "    u = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
+        "    return round(float(u) / ((1024 * 1024) if sys.platform == 'darwin' else 1024), 2)\n"
         "t0 = time.perf_counter()\n"
         "from buscai.semantic import SentenceTransformerEmbeddingProvider, RECOMMENDED_MODEL_NAME\n"
         "t1 = time.perf_counter()\n"
