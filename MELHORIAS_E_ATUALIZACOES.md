@@ -77,3 +77,15 @@ Liberada a busca inteligente para **qualquer categoria de produto** na eBay Brow
 4. **Testes dedicados (`tests/test_open_category_search.py`):**
    - Cobertura unitária e de integração (435 testes offline passando + validação real na API da eBay em categorias abertas como *cafeteira expresso*, *teclado mecânico* e *barraca de camping*).
 
+---
+
+## 6. Preparação para URL Pública em Modo Demo + Flag/Senha para API Real (`feat/cloud-demo-deploy`)
+
+1. **Suporte nativo ao Streamlit Community Cloud (`src/buscai/app/requirements.txt` & `secrets.toml.example`):**
+   - Criado `src/buscai/app/requirements.txt` enxuto utilizando `fastembed` (ONNX Runtime ~150 MB RAM) em vez de PyTorch pesado, respeitando com folga o limite de 1 GB de RAM gratuita do Streamlit Cloud sem interferir no `requirements.txt`/`Dockerfile` do backend B2B.
+   - `agent_gateway.py` agora lê automaticamente `st.secrets` além de `.env`/`os.environ` e seleciona `FastEmbedEmbeddingProvider` quando `sentence-transformers` não está instalado.
+2. **Flag global (`BUSCAAI_UI_MODE`) + Senha de apresentador (`BUSCAAI_ADMIN_PASSCODE`):**
+   - Mantendo `BUSCAAI_UI_MODE="demo"`, todos os visitantes da URL pública utilizam o catálogo demonstrativo (zero chamadas ao Gemini/eBay).
+   - Adicionada gaveta discreta no rodapé (`⚙ Motor atual`) que permite ao apresentador destravar a **API Real apenas na própria sessão** via `BUSCAAI_ADMIN_PASSCODE` (comparação em tempo constante com `secrets.compare_digest`), ou alternar livremente entre Demo e Ao Vivo em ambiente local.
+   - Documentado o passo a passo completo em [`DEPLOY_DEMO_URL.md`](DEPLOY_DEMO_URL.md).
+

@@ -1,21 +1,24 @@
 """Ponte entre a interface Streamlit e o motor/API do BuscaAI (v0.2.0).
 
-Suporta três modos de operação controlados por ``BUSCAAI_UI_MODE``:
+Suporta configuração via variáveis de ambiente (``.env`` / servidor) E via
+``st.secrets`` (painel Secrets do Streamlit Community Cloud), com três modos:
+- ``demo``: catálogo sintético offline passando pelo pipeline real (0 cota externa).
+- ``direct``: ``SearchOrchestrator`` em memória (Gemini + eBay + Embeddings).
+- ``api``: cliente HTTP ``POST /v1/chat`` autenticado com ``X-API-Key``.
 - ``auto`` (padrão): usa ``api`` se ``BUSCAAI_API_URL`` estiver definida, ``direct`` se
-  credenciais Gemini + eBay estiverem válidas no ``.env``, ou ``demo`` caso contrário.
-- ``api``: consome ``POST /v1/chat`` da API FastAPI B2B com autenticação ``X-API-Key``.
-- ``direct``: executa ``SearchOrchestrator`` em memória (Gemini + eBay + E5 + Ranking).
-- ``demo``: executa o mesmo grafo ``SearchOrchestrator`` sobre dados sintéticos offline.
+  credenciais Gemini + eBay estiverem válidas, ou ``demo`` caso contrário.
 
-Conformidade eBay:
-- Nenhum anúncio, título, URL, preço ou segredo é impresso em stdout/logs ou salvo em disco.
-- O histórico multi-turn encaminhado ao extrator é sanitizado via ``sanitize_conversation_history``.
+Suporta ainda chave opcional ``BUSCAAI_ADMIN_PASSCODE`` para permitir que o
+apresentador ative o modo real apenas na sua própria sessão em uma URL pública
+mantida em ``BUSCAAI_UI_MODE=demo``.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 import os
+import secrets
 import threading
 import uuid
 from collections.abc import Mapping, Sequence
@@ -48,7 +51,11 @@ from buscai.search.ebay_auth import EbayOAuthClient
 from buscai.search.ebay_backend import EbayLiveBackend
 from buscai.search.query_builder import QueryBuilder
 from buscai.search.quota import QuotaGuard
-from buscai.semantic.embeddings import EmbeddingService
+from buscai.semantic.embeddings import (
+    DeterministicStubEmbeddingProvider,
+    EmbeddingService,
+    FastEmbedEmbeddingProvider,
+)
 from buscai.semantic.pipeline import SemanticSearchProcessor
 from buscai.validation.pipeline import ValidationPipeline
 from userintent.llm import IntentExtractor
@@ -68,7 +75,48 @@ class AgentReply:
     text: str | None = None
     payload: ChatResponse | None = None
     mode: GatewayMode = "demo"
-    mode_label: str = "Modo Demo Offline"
+    mode_label: str = "Modo Demo"
+
+
+@dataclass(frozen=True)
+class GatewayRuntimeStatus:
+    """Estado resolvido da flag de operação e disponibilidade de credenciais reais."""
+
+    default_mode: GatewayMode
+    effective_mode: GatewayMode
+    mode_label: str
+    live_credentials_ready: bool
+    preferred_live_mode: Literal["direct", "api"]
+    passcode_configured: bool
+
+
+def _build_safe_embedding_service(settings: Settings, logger: logging.Logger) -> EmbeddingService:
+    """Seleciona o provedor de embeddings disponível respeitando limites de RAM em nuvem."""
+    if settings.embedding_backend == "sentence_transformers":
+        if importlib.util.find_spec("sentence_transformers") is not None:
+            return EmbeddingService.from_settings(settings, logger=logger)
+        if importlib.util.find_spec("fastembed") is not None:
+            return EmbeddingService(
+                FastEmbedEmbeddingProvider(model_name=settings.embedding_model_name),
+                batch_size=settings.embedding_batch_size,
+                logger=logger,
+            )
+        return EmbeddingService(
+            DeterministicStubEmbeddingProvider(),
+            batch_size=settings.embedding_batch_size,
+            logger=logger,
+        )
+
+    if importlib.util.find_spec("fastembed") is not None:
+        return EmbeddingService.from_settings(settings, logger=logger)
+    if importlib.util.find_spec("sentence_transformers") is not None:
+        fallback_settings = settings.model_copy(update={"embedding_backend": "sentence_transformers"})
+        return EmbeddingService.from_settings(fallback_settings, logger=logger)
+    return EmbeddingService(
+        DeterministicStubEmbeddingProvider(),
+        batch_size=settings.embedding_batch_size,
+        logger=logger,
+    )
 
 
 class _DirectRuntimeCache:
@@ -107,7 +155,7 @@ class _DirectRuntimeCache:
                 default_marketplace_id=settings.ebay_marketplace_id,
                 logger=logger,
             )
-            embedding_service = EmbeddingService.from_settings(settings, logger=logger)
+            embedding_service = _build_safe_embedding_service(settings, logger)
             query_builder = QueryBuilder(
                 currency_converter=converter,
                 marketplace_id=settings.ebay_marketplace_id,
@@ -149,21 +197,106 @@ class _DirectRuntimeCache:
 _DIRECT_RUNTIME = _DirectRuntimeCache()
 
 
+def _read_streamlit_secrets() -> dict[str, str]:
+    """Lê chaves planas de st.secrets (Streamlit Cloud) sem falhar quando ausente."""
+    extracted: dict[str, str] = {}
+    with suppress(Exception):
+        import streamlit as st
+
+        for key, value in st.secrets.items():
+            if isinstance(value, bool):
+                extracted[str(key)] = "true" if value else "false"
+            elif isinstance(value, (str, int, float)):
+                extracted[str(key)] = str(value)
+    return extracted
+
+
 def _load_effective_environ(environ: Mapping[str, str] | None = None) -> Mapping[str, str]:
     if environ is not None:
         return environ
     dotenv_path = _REPO_ROOT / ".env"
     if dotenv_path.is_file():
         load_dotenv(dotenv_path=dotenv_path, override=False)
-    return os.environ
+    merged: dict[str, str] = _read_streamlit_secrets()
+    merged.update(os.environ)
+    return merged
+
+
+def _resolve_ui_api_key(settings: Settings, env: Mapping[str, str]) -> str | None:
+    explicit = (env.get("BUSCAAI_UI_API_KEY") or "").strip()
+    if explicit and not is_placeholder_secret(explicit):
+        return explicit
+    for secret in settings.api_keys:
+        val = secret.get_secret_value()
+        if not is_placeholder_secret(val):
+            return val
+    return None
+
+
+def _mode_label_for(mode: GatewayMode) -> str:
+    if mode == "api":
+        return "API HTTP (/v1/chat)"
+    if mode == "direct":
+        return "Pipeline Real (Gemini + eBay)"
+    return "Modo Demo (Mock)"
+
+
+def verify_admin_passcode(
+    candidate: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> bool:
+    """Valida em tempo constante a senha de apresentador (BUSCAAI_ADMIN_PASSCODE)."""
+    if not isinstance(candidate, str) or not candidate.strip():
+        return False
+    env = _load_effective_environ(environ)
+    expected = (env.get("BUSCAAI_ADMIN_PASSCODE") or "").strip()
+    if not expected or is_placeholder_secret(expected):
+        return False
+    return secrets.compare_digest(candidate.strip().encode("utf-8"), expected.encode("utf-8"))
+
+
+def inspect_gateway_status(
+    settings: Settings | None = None,
+    *,
+    mode_override: GatewayMode | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> GatewayRuntimeStatus:
+    """Inspeciona o modo padrão, eventual override de sessão e prontidão das chaves reais."""
+    env = _load_effective_environ(environ)
+    active_settings = settings or load_settings(environ=env)
+
+    api_url = (env.get("BUSCAAI_API_URL") or "").strip()
+    api_ready = bool(api_url and _resolve_ui_api_key(active_settings, env))
+    direct_ready = bool(active_settings.is_gemini_configured and active_settings.is_ebay_configured)
+    live_ready = api_ready or direct_ready
+    preferred_live: Literal["direct", "api"] = "api" if api_url else "direct"
+
+    raw_passcode = (env.get("BUSCAAI_ADMIN_PASSCODE") or "").strip()
+    passcode_ok = bool(raw_passcode and not is_placeholder_secret(raw_passcode))
+
+    default_mode, _ = resolve_gateway_mode(active_settings, environ=env)
+    effective_mode = mode_override if mode_override in ("demo", "direct", "api") else default_mode
+    return GatewayRuntimeStatus(
+        default_mode=default_mode,
+        effective_mode=effective_mode,
+        mode_label=_mode_label_for(effective_mode),
+        live_credentials_ready=live_ready,
+        preferred_live_mode=preferred_live,
+        passcode_configured=passcode_ok,
+    )
 
 
 def resolve_gateway_mode(
     settings: Settings | None = None,
     *,
+    mode_override: GatewayMode | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> tuple[GatewayMode, str]:
     """Determina o modo ativo da UI e um rótulo descritivo seguro para exibição."""
+    if mode_override in ("demo", "direct", "api"):
+        return mode_override, _mode_label_for(mode_override)
+
     env = _load_effective_environ(environ)
     active_settings = settings or load_settings(environ=env)
 
@@ -175,23 +308,22 @@ def resolve_gateway_mode(
 
     if not raw_mode:
         if legacy_mock == "1":
-            return "demo", "Demo Offline (BUSCAAI_USE_MOCK=1)"
+            return "demo", "Modo Demo (BUSCAAI_USE_MOCK=1)"
         raw_mode = "auto"
 
     if raw_mode == "demo":
-        return "demo", "Demo Offline (dados sintéticos)"
+        return "demo", "Modo Demo (Mock)"
     if raw_mode == "api":
         return "api", "API HTTP (/v1/chat)"
     if raw_mode == "direct":
-        return "direct", "Pipeline Real (Gemini + eBay + E5)"
+        return "direct", "Pipeline Real (Gemini + eBay)"
 
-    # Modo automático
     api_url = (env.get("BUSCAAI_API_URL") or "").strip()
     if api_url:
         return "api", "API HTTP (/v1/chat)"
     if active_settings.is_gemini_configured and active_settings.is_ebay_configured:
-        return "direct", "Pipeline Real (Gemini + eBay + E5)"
-    return "demo", "Demo Offline (configure EBAY_CLIENT_ID/SECRET no .env para busca real)"
+        return "direct", "Pipeline Real (Gemini + eBay)"
+    return "demo", "Modo Demo (Mock)"
 
 
 def _chat_response_to_reply(
@@ -248,17 +380,6 @@ def _normalize_inputs(
     return message, validated_history
 
 
-def _resolve_ui_api_key(settings: Settings, env: Mapping[str, str]) -> str | None:
-    explicit = (env.get("BUSCAAI_UI_API_KEY") or "").strip()
-    if explicit and not is_placeholder_secret(explicit):
-        return explicit
-    for secret in settings.api_keys:
-        val = secret.get_secret_value()
-        if not is_placeholder_secret(val):
-            return val
-    return None
-
-
 def _call_http_api(
     request_payload: ChatRequest,
     *,
@@ -282,7 +403,7 @@ def _call_http_api(
             kind="error",
             text=(
                 "Chave de autenticação não configurada para o modo API. "
-                "Defina BUSCAAI_UI_API_KEY ou BUSCAAI_API_KEYS no arquivo .env."
+                "Defina BUSCAAI_UI_API_KEY ou BUSCAAI_API_KEYS no ambiente/Secrets."
             ),
             mode="api",
             mode_label=mode_label,
@@ -389,6 +510,7 @@ def ask_agent(
     budget_brl: Decimal | None = None,
     profile_id: str | None = None,
     limit: int = 12,
+    mode_override: GatewayMode | None = None,
     environ: Mapping[str, str] | None = None,
     http_client: httpx.Client | None = None,
 ) -> AgentReply:
@@ -404,7 +526,7 @@ def ask_agent(
             mode_label="Erro de Configuração",
         )
 
-    mode, mode_label = resolve_gateway_mode(settings, environ=env)
+    mode, mode_label = resolve_gateway_mode(settings, mode_override=mode_override, environ=env)
     message, validated_history = _normalize_inputs(message_or_history, conversation_history)
     if not message:
         return AgentReply(
@@ -444,7 +566,7 @@ def ask_agent(
                 missing.append("EBAY_CLIENT_ID e EBAY_CLIENT_SECRET")
             return AgentReply(
                 kind="error",
-                text=f"Modo direto selecionado, mas faltam credenciais válidas no .env: {', '.join(missing)}.",
+                text=f"Modo real selecionado, mas faltam credenciais válidas: {', '.join(missing)}.",
                 mode="direct",
                 mode_label=mode_label,
             )

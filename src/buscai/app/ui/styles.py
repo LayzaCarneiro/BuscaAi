@@ -247,6 +247,24 @@ li[role="option"][aria-selected="true"],
 }
 .seal b { color: var(--ok); font-size: 12px; margin-right: 4px; }
 
+/* ---------- Seletor discreto de Modo (Demo / API Real) ---------- */
+.st-key-painel_modo {
+  max-width: 880px;
+  margin: 6px auto 0 !important;
+}
+.st-key-painel_modo details {
+  background: var(--panel) !important;
+  border: 1px solid #9A988B !important;
+  border-radius: 0 !important;
+}
+.st-key-painel_modo summary {
+  font-family: var(--body) !important;
+  font-size: 12px !important;
+  color: #333 !important;
+  padding: 5px 12px !important;
+}
+.mode-note { font-size: 12px; color: #333; margin-bottom: 6px; line-height: 1.4; }
+
 .footbar {
   background: var(--navy);
   color: #EAE8DC;
