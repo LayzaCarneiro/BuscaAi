@@ -79,10 +79,20 @@ def test_mode_override_admin_passcode_and_cloud_files() -> None:
     st_unlocked = inspect_gateway_status(mode_override="direct", environ=env)
     assert st_unlocked.effective_mode == "direct"
 
-    # Verifica artefatos de deploy no Streamlit Cloud (requirements leve + placeholders seguros)
+    # Verifica artefatos de deploy no Streamlit Cloud (requirements completo + leve + placeholders seguros)
     ui_reqs = (ROOT / "src" / "buscai" / "app" / "requirements.txt").read_text(encoding="utf-8")
-    assert "streamlit" in ui_reqs
-    assert "fastembed" in ui_reqs
+    for required_pkg in (
+        "fastapi",
+        "fastembed",
+        "google-genai",
+        "httpx",
+        "langgraph",
+        "numpy",
+        "pydantic",
+        "python-dotenv",
+        "streamlit",
+    ):
+        assert required_pkg in ui_reqs, f"Pacote obrigatório ausente em src/buscai/app/requirements.txt: {required_pkg}"
     assert "torch" not in ui_reqs
 
     secrets_example = tomllib.loads(
