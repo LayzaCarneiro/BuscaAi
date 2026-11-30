@@ -378,3 +378,67 @@ def test_streamlit_apptest_home_direct_search_and_how_it_works(monkeypatch: pyte
     assert at_home.session_state["page"] == "resultados"
     results_rendered = "\n".join(m.value for m in at_home.markdown)
     assert "Clean Code" in results_rendered
+
+
+def test_non_specialist_proposal_scenarios_specialist_translation_and_decision_guide() -> None:
+    from buscai.catalog_registry import load_default_registry
+    from buscai.pricing import CurrencyConverter, FixedEnvExchangeRateProvider
+    from buscai.search.query_builder import QueryBuilder
+    from userintent.schema import PriceConstraint, UserIntent
+
+    registry = load_default_registry()
+    converter = CurrencyConverter(FixedEnvExchangeRateProvider(rate=Decimal("5.50"), updated_at="test"))
+    builder = QueryBuilder(currency_converter=converter, max_queries=2)
+
+    # 1. Estudante de computação + programar + jogar casualmente -> perfil mais capaz (16GB), não subdimensiona em 8GB
+    cs_student_intent = UserIntent(
+        category="notebook",
+        price=PriceConstraint(max_price=4000, currency="BRL", is_hard_constraint=True),
+        use_cases=["estudos", "programação", "jogar casualmente"],
+        profile_context=["estudante de computação"],
+        query="sou estudante de computação, preciso de um notebook para programar e jogar casualmente",
+    )
+    resolved_prof = registry.resolve_profile_for_intent(cs_student_intent)
+    assert resolved_prof is not None
+    assert resolved_prof.profile_id == "best_performance"
+
+    plan_3d = builder.build(
+        UserIntent(
+            category="notebook",
+            use_cases=["modelagem 3D"],
+            query="notebook para modelagem 3D",
+        )
+    )
+    assert plan_3d.primary_query is not None
+    assert plan_3d.primary_query.query_text == "laptop"
+    assert len(plan_3d.queries) == 2
+    assert "RTX" in plan_3d.queries[1].query.query_text
+    assert "16GB RAM" in plan_3d.queries[1].query.query_text
+
+    # 2. Cenário exato da Proposta ponta a ponta + explicação conectada + trade-off honesto + guia rápido
+    env = {"BUSCAAI_UI_MODE": "demo", "USD_BRL_RATE": "5.50"}
+    proposal_query = "sou estudante de computação, preciso de um notebook até R$ 4.000 para programar e jogar casualmente"
+    reply = ask_agent(proposal_query, environ=env)
+    assert reply.kind == "results"
+    assert reply.payload is not None and reply.payload.search_results is not None
+    sr = reply.payload.search_results
+    assert sr.total_products >= 2
+
+    panel_html = c.results_panel(
+        list(sr.products),
+        count=len(sr.products),
+        total_offers=sr.total_offers,
+        all_groups=list(sr.products),
+        user_query=proposal_query,
+        applied_budget_brl=Decimal("4000"),
+    )
+    assert "Para decidir sem dúvida:" in panel_html
+    assert "Boa escolha para programar e jogar:" in panel_html
+    assert "Transparência:" in panel_html
+
+    # 3. Cenário de modelagem 3D sem citar placa de vídeo recomenda opção com RTX no topo
+    modeling_query = "quero um notebook para modelagem 3D até R$ 5.500"
+    reply_3d = ask_agent(modeling_query, environ=env)
+    assert reply_3d.kind == "results"
+    assert reply_3d.payload is not None and reply_3d.payload.search_results is not None
+    assert any("RTX" in g.canonical_title for g in reply_3d.payload.search_results.products)

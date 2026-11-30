@@ -78,11 +78,21 @@ _FEATURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _USE_CASE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("programação", re.compile(r"\b(?:programar|programa[çc][aã]o|dev|desenvolvimento)\b", re.IGNORECASE)),
+    ("modelagem 3D", re.compile(r"\b(?:modelagem\s*3d|renderiza[çc][aã]o|blender|autocad|arquitetura)\b", re.IGNORECASE)),
+    ("edição de vídeo", re.compile(r"\b(?:edi[çc][aã]o\s+de\s+v[ií]deo|premiere|davinci)\b", re.IGNORECASE)),
+    ("programação", re.compile(r"\b(?:programar|programa[çc][aã]o|dev|desenvolvimento|computa[çc][aã]o)\b", re.IGNORECASE)),
     ("estudos", re.compile(r"\b(?:estudar|estudo|estudos|faculdade|universidade)\b", re.IGNORECASE)),
-    ("trabalho", re.compile(r"\b(?:trabalho|trabalhar|escrit[oó]rio|home\s*office|profissional)\b", re.IGNORECASE)),
+    ("ambiente barulhento", re.compile(r"\b(?:barulh\w*|avi[aã]o|foco|concentra[çc][aã]o)\b", re.IGNORECASE)),
+    ("trabalho", re.compile(r"\b(?:trabalho|trabalhar|escrit[oó]rio|home\s*office|profissional|reuni[oõ]es)\b", re.IGNORECASE)),
     ("jogos", re.compile(r"\b(?:jogar|jogo|jogos|gamer|gaming)\b", re.IGNORECASE)),
     ("uso diário", re.compile(r"\b(?:dia\s+a\s+dia|cotidiano|uso\s+di[aá]rio)\b", re.IGNORECASE)),
+)
+
+_PROFILE_CONTEXT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("estudante de computação", re.compile(r"\bestudante\s+de\s+(?:computa[çc][aã]o|sistemas|engenharia|ti)\b", re.IGNORECASE)),
+    ("estudante", re.compile(r"\bestudante\b", re.IGNORECASE)),
+    ("designer", re.compile(r"\bdesigner\b", re.IGNORECASE)),
+    ("programador", re.compile(r"\b(?:programador\w*|desenvolvedor\w*)\b", re.IGNORECASE)),
 )
 
 _BUDGET_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -170,6 +180,7 @@ class DemoIntentExtractor:
 
         features = [label for label, pat in _FEATURE_PATTERNS if pat.search(combined)]
         use_cases = [label for label, pat in _USE_CASE_PATTERNS if pat.search(combined)]
+        profile_ctx = [label for label, pat in _PROFILE_CONTEXT_PATTERNS if pat.search(combined)]
         brands: list[str] = []
         excluded_brands: list[str] = []
         for brand in _KNOWN_BRANDS:
@@ -186,6 +197,7 @@ class DemoIntentExtractor:
             and word_count <= 2
             and max_price is None
             and not features
+            and not use_cases
             and not brands
         ):
             return UserIntent(
@@ -218,6 +230,7 @@ class DemoIntentExtractor:
             brands=brands,
             excluded_brands=excluded_brands,
             use_cases=use_cases,
+            profile_context=profile_ctx,
             required_features=features,
             condition=condition,
             query=combined[:300],
@@ -335,6 +348,29 @@ def _demo_catalog() -> dict[str, tuple[Candidate, ...]]:
                 item_web_url="https://www.ebay.com/itm/110000000105",
                 seller=SellerInfo(username="pro_computing_hub", feedback_percentage=Decimal("99.7"), feedback_score=6400),
                 shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=4),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-nb-106",
+                source="demo_ebay",
+                title="Lenovo LOQ 15 Ryzen 7 NVIDIA GeForce RTX 4050 16GB RAM 512GB SSD 144Hz Gaming Laptop",
+                price=Decimal("899.00"),
+                currency="USD",
+                condition="New",
+                brand="Lenovo",
+                model="LOQ 15 RTX 4050",
+                categories=("Laptops & Netbooks", "notebook"),
+                aspects={
+                    "Brand": ("Lenovo",),
+                    "RAM Size": ("16 GB",),
+                    "SSD Capacity": ("512 GB",),
+                    "GPU": ("NVIDIA GeForce RTX 4050",),
+                    "Graphics Processing Type": ("Dedicated Graphics",),
+                    "Screen Size": ("15.6 in",),
+                },
+                item_web_url="https://www.ebay.com/itm/110000000106",
+                seller=SellerInfo(username="creator_workstations_us", feedback_percentage=Decimal("99.5"), feedback_score=7200),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=5),
                 details_loaded=True,
             ),
         ),

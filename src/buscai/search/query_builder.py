@@ -1088,6 +1088,32 @@ class QueryBuilder:
                     )
                 )
 
+        # 3b) Tradução de especialista: quando o usuário não informou specs técnicas (req_terms vazio),
+        # mas descreveu sua finalidade de uso ou perfil (ex.: "modelagem 3D", "estudante de computação",
+        # "ambiente barulhento"), adiciona consulta alternativa com especificações recomendadas em EN-US.
+        if not req_terms and category_term_en and (intent.use_cases or intent.profile_context):
+            specialist_terms = _infer_specialist_terms_en(
+                category_term_en=category_term_en,
+                use_cases=intent.use_cases,
+                profile_context=intent.profile_context,
+                excluded_features=intent.excluded_features,
+            )
+            if specialist_terms:
+                q_specialist = self._compose_query_text(
+                    brands=intent.brands,
+                    models=intent.models,
+                    category_term_en=category_term_en,
+                    feature_terms=specialist_terms,
+                    fallback_query=intent.query,
+                )
+                if _norm_key(q_specialist) != _norm_key(base_query.query_text):
+                    candidates.append(
+                        (
+                            base_query.model_copy(update={"query_text": q_specialist}),
+                            "Consulta alternativa de especialista traduzindo finalidade de uso em especificações EN-US.",
+                        )
+                    )
+
         # 4) Flexibiliza teto de preço SOMENTE quando não for restrição rígida.
         if not budget.is_hard_constraint and base_query.max_price_usd is not None:
             candidates.append(
@@ -1098,6 +1124,71 @@ class QueryBuilder:
             )
 
         return candidates
+
+
+def _infer_specialist_terms_en(
+    *,
+    category_term_en: str,
+    use_cases: Sequence[str],
+    profile_context: Sequence[str],
+    excluded_features: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """Traduz finalidades de uso de não-especialistas em especificações de busca EN-US."""
+    cat_low = _norm_key(category_term_en)
+    ctx_norm = _norm_key(" ".join([*use_cases, *profile_context]))
+    if not ctx_norm:
+        return ()
+
+    inferred: tuple[str, ...] = ()
+    if cat_low in {"laptop", "ultrabook"}:
+        if any(
+            kw in ctx_norm
+            for kw in (
+                "modelagem 3d",
+                "modelagem",
+                "render",
+                "blender",
+                "autocad",
+                "arquitetura",
+                "engenharia",
+                "edicao de video",
+            )
+        ):
+            inferred = ("16GB RAM", "RTX", "SSD")
+        elif any(
+            kw in ctx_norm
+            for kw in (
+                "programacao",
+                "programar",
+                "computacao",
+                "desenvolvimento",
+                "engenharia de software",
+                "jogos",
+                "jogar",
+                "gaming",
+                "gamer",
+                "design",
+            )
+        ):
+            inferred = ("16GB RAM", "512GB SSD")
+    elif cat_low in {"headphones", "earbuds", "headset", "over-ear headphones"}:
+        if any(kw in ctx_norm for kw in ("barulh", "aviao", "foco", "concentracao")):
+            inferred = ("ANC", "Bluetooth")
+        elif any(kw in ctx_norm for kw in ("reuni", "chamada", "jogos", "jogar")):
+            inferred = ("microphone", "Bluetooth")
+    elif cat_low == "monitor":
+        if any(kw in ctx_norm for kw in ("jogos", "jogar", "gamer", "gaming", "fps")):
+            inferred = ("144Hz", "IPS")
+        elif any(kw in ctx_norm for kw in ("design", "edicao", "fotografia", "programacao", "modelagem")):
+            inferred = ("27 inch", "IPS", "4K")
+    elif cat_low == "smartphone":
+        if any(kw in ctx_norm for kw in ("jogos", "jogar", "video", "fotografia", "foto")):
+            inferred = ("256GB", "5G")
+
+    if not inferred or not excluded_features:
+        return inferred
+    excl_norm = _norm_key(" ".join(excluded_features))
+    return tuple(term for term in inferred if _norm_key(term) not in excl_norm)
 
 
 def _invoke_extractor(
