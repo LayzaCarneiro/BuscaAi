@@ -749,13 +749,24 @@ def _extract_form_factor(candidate: Candidate, probe: str) -> str | None:
     return None
 
 
+_PARTS_OR_UNVERIFIED_MARKERS: tuple[str, ...] = (
+    "for parts",
+    "not working",
+    "parts only",
+    "para pecas",
+    "not tested",
+    "untested",
+    "defective",
+    "com defeito",
+)
+
+
 def _extract_condition_bucket(candidate: Candidate, title_norm: str) -> str | None:
     raw = _norm_text(candidate.condition or "")
-    for probe in (raw, title_norm):
-        if not probe:
-            continue
-        if any(marker in probe for marker in ("for parts", "not working", "parts only", "para pecas")):
-            return "parts"
+    combined_probes = tuple(p for p in (raw, title_norm) if p)
+    if any(marker in probe for probe in combined_probes for marker in _PARTS_OR_UNVERIFIED_MARKERS):
+        return "parts"
+    for probe in combined_probes:
         if any(marker in probe for marker in ("open box", "new other", "caixa aberta")):
             return "open_box"
         if any(marker in probe for marker in ("refurbished", "recondicionado", "renewed")):

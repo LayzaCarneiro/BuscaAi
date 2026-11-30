@@ -1,99 +1,479 @@
-"""Ponte entre a interface Streamlit e o agente do BuscAI.
+"""Ponte entre a interface Streamlit e o motor/API do BuscaAI (v0.2.0).
 
-A tela só conhece `ask_agent()` e `AgentReply`. Assim, trocar o mock pelo
-pipeline real (ou, depois, por chamadas à API FastAPI) não mexe na interface.
+Suporta três modos de operação controlados por ``BUSCAAI_UI_MODE``:
+- ``auto`` (padrão): usa ``api`` se ``BUSCAAI_API_URL`` estiver definida, ``direct`` se
+  credenciais Gemini + eBay estiverem válidas no ``.env``, ou ``demo`` caso contrário.
+- ``api``: consome ``POST /v1/chat`` da API FastAPI B2B com autenticação ``X-API-Key``.
+- ``direct``: executa ``SearchOrchestrator`` em memória (Gemini + eBay + E5 + Ranking).
+- ``demo``: executa o mesmo grafo ``SearchOrchestrator`` sobre dados sintéticos offline.
 
-Modo de execução:
-    BUSCAI_USE_MOCK=1  (padrão)  -> respostas simuladas, para desenvolver a tela
-    BUSCAI_USE_MOCK=0            -> usa o pipeline real (ajuste os imports em `_real`)
+Conformidade eBay:
+- Nenhum anúncio, título, URL, preço ou segredo é impresso em stdout/logs ou salvo em disco.
+- O histórico multi-turn encaminhado ao extrator é sanitizado via ``sanitize_conversation_history``.
 """
+
 from __future__ import annotations
 
+import logging
 import os
+import threading
+import uuid
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 from dotenv import load_dotenv
 
-load_dotenv()
-USE_MOCK = os.getenv("BUSCAAI_USE_MOCK", "1") == "1"
-print("Valor de Use_Mock:", USE_MOCK)
+from buscai.api.chat import build_chat_response, sanitize_conversation_history
+from buscai.api.errors import map_orchestration_error
+from buscai.api.schemas import ChatHistoryMessage, ChatRequest, ChatResponse
+from buscai.app.service.demo_provider import build_demo_orchestrator
+from buscai.catalog_registry import load_default_registry
+from buscai.config import Settings, is_placeholder_secret, load_settings
+from buscai.observability import configure_logging
+from buscai.orchestration import (
+    ExecutionStatus,
+    OrchestrationDependencies,
+    SearchOrchestrator,
+    TracingPolicyViolationError,
+    ensure_tracing_disabled,
+)
+from buscai.pricing import CurrencyConverter, FixedEnvExchangeRateProvider
+from buscai.ranking.pipeline import RankingPipeline
+from buscai.search.ebay_auth import EbayOAuthClient
+from buscai.search.ebay_backend import EbayLiveBackend
+from buscai.search.query_builder import QueryBuilder
+from buscai.search.quota import QuotaGuard
+from buscai.semantic.embeddings import EmbeddingService
+from buscai.semantic.pipeline import SemanticSearchProcessor
+from buscai.validation.pipeline import ValidationPipeline
+from userintent.llm import IntentExtractor
 
-DUMMYJSON_CATEGORY_MAP = {
-    "maquiagem": "beauty",
-    "batom": "beauty",
-    "perfume": "fragrances",
-    "notebook": "laptops",
-    "celular": "smartphones",
-    "smartphone": "smartphones"
-}
+GatewayMode = Literal["api", "direct", "demo"]
+ReplyKind = Literal["clarification", "results", "no_results", "error"]
+
+VALID_UI_MODES = frozenset({"auto", "api", "direct", "demo"})
+_REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 @dataclass(frozen=True)
 class AgentReply:
-    kind: Literal["clarification", "results", "error"]
-    text: str | None = None   # pergunta de esclarecimento ou mensagem de erro
-    payload: Any = None       # IntentSearchResult quando kind == "results"
+    """Resposta padronizada entregue à interface Streamlit."""
+
+    kind: ReplyKind
+    text: str | None = None
+    payload: ChatResponse | None = None
+    mode: GatewayMode = "demo"
+    mode_label: str = "Modo Demo Offline"
 
 
-def ask_agent(user_messages: list[str]) -> AgentReply:
-    """Recebe todas as mensagens do usuário na conversa (da mais antiga à mais nova)."""
-    if USE_MOCK:
-        return _mock(user_messages)
-    # IntentExtractor.extract() recebe uma única string, então as respostas às
-    # perguntas de esclarecimento são concatenadas ao pedido original.
-    text = "\n".join(m.strip() for m in user_messages if m.strip())
-    return _real(text)
+class _DirectRuntimeCache:
+    """Mantém clientes OAuth/Embeddings vivos em memória sem cachear anúncios."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._orchestrator: SearchOrchestrator | None = None
+        self._converter: CurrencyConverter | None = None
+        self._closables: list[Any] = []
+        self._fingerprint: tuple[object, ...] | None = None
+
+    def get_or_create(self, settings: Settings) -> tuple[SearchOrchestrator, CurrencyConverter]:
+        fp = (
+            settings.gemini_model,
+            settings.ebay_client_id,
+            settings.ebay_marketplace_id,
+            settings.ebay_daily_quota_limit,
+            settings.usd_brl_rate,
+            settings.embedding_model_name,
+            settings.embedding_backend,
+        )
+        with self._lock:
+            if self._orchestrator is not None and self._converter is not None and self._fingerprint == fp:
+                return self._orchestrator, self._converter
+
+            self.close_unlocked()
+            logger = configure_logging(settings.log_level, logger_name="buscai.ui")
+            converter = CurrencyConverter(FixedEnvExchangeRateProvider.from_settings(settings))
+            registry = load_default_registry()
+            quota_guard = QuotaGuard(daily_limit=settings.ebay_daily_quota_limit, logger=logger)
+            oauth_client = EbayOAuthClient.from_settings(settings, logger=logger)
+            ebay_backend = EbayLiveBackend(
+                oauth_client=oauth_client,
+                quota_guard=quota_guard,
+                default_marketplace_id=settings.ebay_marketplace_id,
+                logger=logger,
+            )
+            embedding_service = EmbeddingService.from_settings(settings, logger=logger)
+            query_builder = QueryBuilder(
+                currency_converter=converter,
+                marketplace_id=settings.ebay_marketplace_id,
+            )
+            deps = OrchestrationDependencies(
+                extractor=IntentExtractor.from_settings(settings, logger=logger),
+                query_builder=query_builder,
+                search_backend=ebay_backend,
+                semantic_processor=SemanticSearchProcessor(embedding_service, logger=logger),
+                validation_pipeline=ValidationPipeline(
+                    registry=registry,
+                    currency_converter=converter,
+                    search_backend=ebay_backend,
+                    query_builder=query_builder,
+                    logger=logger,
+                ),
+                ranking_pipeline=RankingPipeline(converter=converter, profile_registry=registry),
+                quota_guard=quota_guard,
+                logger=logger,
+            )
+            self._orchestrator = SearchOrchestrator(deps)
+            self._converter = converter
+            self._closables = [ebay_backend, oauth_client]
+            self._fingerprint = fp
+            return self._orchestrator, self._converter
+
+    def close_unlocked(self) -> None:
+        for resource in self._closables:
+            close_fn = getattr(resource, "close", None)
+            if callable(close_fn):
+                with suppress(Exception):
+                    close_fn()
+        self._closables.clear()
+        self._orchestrator = None
+        self._converter = None
+        self._fingerprint = None
 
 
-def _mock(user_messages: list[str]) -> AgentReply:
-    first = user_messages[0] if user_messages else ""
-    if len(user_messages) == 1 and len(first.split()) < 5:
+_DIRECT_RUNTIME = _DirectRuntimeCache()
+
+
+def _load_effective_environ(environ: Mapping[str, str] | None = None) -> Mapping[str, str]:
+    if environ is not None:
+        return environ
+    dotenv_path = _REPO_ROOT / ".env"
+    if dotenv_path.is_file():
+        load_dotenv(dotenv_path=dotenv_path, override=False)
+    return os.environ
+
+
+def resolve_gateway_mode(
+    settings: Settings | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> tuple[GatewayMode, str]:
+    """Determina o modo ativo da UI e um rótulo descritivo seguro para exibição."""
+    env = _load_effective_environ(environ)
+    active_settings = settings or load_settings(environ=env)
+
+    raw_mode = (env.get("BUSCAAI_UI_MODE") or "").strip().lower()
+    legacy_mock = (env.get("BUSCAAI_USE_MOCK") or "").strip()
+
+    if raw_mode and raw_mode not in VALID_UI_MODES:
+        raw_mode = "auto"
+
+    if not raw_mode:
+        if legacy_mock == "1":
+            return "demo", "Demo Offline (BUSCAAI_USE_MOCK=1)"
+        raw_mode = "auto"
+
+    if raw_mode == "demo":
+        return "demo", "Demo Offline (dados sintéticos)"
+    if raw_mode == "api":
+        return "api", "API HTTP (/v1/chat)"
+    if raw_mode == "direct":
+        return "direct", "Pipeline Real (Gemini + eBay + E5)"
+
+    # Modo automático
+    api_url = (env.get("BUSCAAI_API_URL") or "").strip()
+    if api_url:
+        return "api", "API HTTP (/v1/chat)"
+    if active_settings.is_gemini_configured and active_settings.is_ebay_configured:
+        return "direct", "Pipeline Real (Gemini + eBay + E5)"
+    return "demo", "Demo Offline (configure EBAY_CLIENT_ID/SECRET no .env para busca real)"
+
+
+def _chat_response_to_reply(
+    chat_resp: ChatResponse,
+    *,
+    mode: GatewayMode,
+    mode_label: str,
+) -> AgentReply:
+    if chat_resp.status == "clarification_needed" or chat_resp.clarification_needed:
         return AgentReply(
             kind="clarification",
-            text="Qual produto você procura e qual é o seu orçamento? "
-                 "Se puder, conte também para que vai usar.",
+            text=chat_resp.clarification_question or chat_resp.assistant_message,
+            payload=chat_resp,
+            mode=mode,
+            mode_label=mode_label,
         )
-    return AgentReply(kind="results", payload={"query": " ".join(user_messages)})
-
-
-def _real(text: str) -> AgentReply:
-    # AJUSTE OS IMPORTS conforme a estrutura do repositório.
-    from buscai.adapters.intent import (  # noqa: F401
-        ClarificationRequired,
-        ConstraintUnavailableError,
-        search_intent,
+    if chat_resp.status == "ok" and chat_resp.search_results and chat_resp.search_results.products:
+        return AgentReply(
+            kind="results",
+            text=chat_resp.assistant_message,
+            payload=chat_resp,
+            mode=mode,
+            mode_label=mode_label,
+        )
+    return AgentReply(
+        kind="no_results",
+        text=chat_resp.assistant_message,
+        payload=chat_resp,
+        mode=mode,
+        mode_label=mode_label,
     )
-    from buscai.catalog.dummyjson import CatalogError, DummyJsonCatalog
-    from userintent.llm import IntentExtractor
+
+
+def _normalize_inputs(
+    message_or_history: str | Sequence[str],
+    conversation_history: Sequence[Mapping[str, str]] | None,
+) -> tuple[str, list[ChatHistoryMessage]]:
+    if isinstance(message_or_history, str):
+        message = message_or_history.strip()
+        raw_turns = list(conversation_history or ())
+    else:
+        non_empty = [str(m).strip() for m in message_or_history if str(m).strip()]
+        if not non_empty:
+            return "", []
+        message = non_empty[-1]
+        raw_turns = [{"role": "user", "content": item} for item in non_empty[:-1]]
+
+    validated_history: list[ChatHistoryMessage] = []
+    for item in raw_turns[-12:]:
+        role = str(item.get("role", "")).strip().lower()
+        content = str(item.get("content", "")).strip()
+        if role in {"user", "assistant"} and content:
+            validated_history.append(ChatHistoryMessage(role=role, content=content[:1800]))  # type: ignore[arg-type]
+    return message, validated_history
+
+
+def _resolve_ui_api_key(settings: Settings, env: Mapping[str, str]) -> str | None:
+    explicit = (env.get("BUSCAAI_UI_API_KEY") or "").strip()
+    if explicit and not is_placeholder_secret(explicit):
+        return explicit
+    for secret in settings.api_keys:
+        val = secret.get_secret_value()
+        if not is_placeholder_secret(val):
+            return val
+    return None
+
+
+def _call_http_api(
+    request_payload: ChatRequest,
+    *,
+    settings: Settings,
+    env: Mapping[str, str],
+    mode_label: str,
+    http_client: httpx.Client | None = None,
+) -> AgentReply:
+    base_url = (env.get("BUSCAAI_API_URL") or "http://127.0.0.1:8000").strip().rstrip("/")
+    if not base_url.startswith(("http://", "https://")):
+        return AgentReply(
+            kind="error",
+            text="BUSCAAI_API_URL inválida. Use um endereço iniciado por http:// ou https://.",
+            mode="api",
+            mode_label=mode_label,
+        )
+
+    api_key = _resolve_ui_api_key(settings, env)
+    if not api_key:
+        return AgentReply(
+            kind="error",
+            text=(
+                "Chave de autenticação não configurada para o modo API. "
+                "Defina BUSCAAI_UI_API_KEY ou BUSCAAI_API_KEYS no arquivo .env."
+            ),
+            mode="api",
+            mode_label=mode_label,
+        )
+
+    headers = {
+        "X-API-Key": api_key,
+        "X-Request-ID": f"ui-{uuid.uuid4().hex[:12]}",
+    }
+    body = request_payload.model_dump(mode="json", exclude_none=True)
 
     try:
-        intent = IntentExtractor().extract(text)
-        result = search_intent(
-            intent,
-            catalog=DummyJsonCatalog(currency="BRL"),
-            budget_currency="BRL",
-            category_map=DUMMYJSON_CATEGORY_MAP,
-            limit=200
-        )
-        print(f"DEBUG: resultado = {result}")
-    except ClarificationRequired as exc:
-        return AgentReply(kind="clarification", text=str(exc))
-    except ConstraintUnavailableError:
+        if http_client is not None:
+            resp = http_client.post(f"{base_url}/v1/chat", headers=headers, json=body, timeout=60.0)
+        else:
+            with httpx.Client(timeout=60.0) as client:
+                resp = client.post(f"{base_url}/v1/chat", headers=headers, json=body)
+    except httpx.HTTPError:
         return AgentReply(
             kind="error",
-            text="Não consegui verificar um dos critérios do seu pedido com os dados "
-                 "do catálogo. Tente reformular sem esse critério.",
+            text=f"Não foi possível conectar à API do BuscaAI em {base_url}. Verifique se o servidor está ativo.",
+            mode="api",
+            mode_label=mode_label,
         )
-    except CatalogError:
+
+    if resp.status_code == 200:
+        chat_resp = ChatResponse.model_validate(resp.json())
+        return _chat_response_to_reply(chat_resp, mode="api", mode_label=mode_label)
+
+    error_msg = f"A API retornou HTTP {resp.status_code}."
+    with suppress(Exception):
+        err_json = resp.json()
+        if isinstance(err_json, dict) and isinstance(err_json.get("error"), dict):
+            msg = err_json["error"].get("message")
+            if isinstance(msg, str) and msg.strip():
+                error_msg = msg.strip()
+    return AgentReply(kind="error", text=error_msg, mode="api", mode_label=mode_label)
+
+
+def _run_orchestrator_turn(
+    orchestrator: SearchOrchestrator,
+    converter: CurrencyConverter,
+    request_payload: ChatRequest,
+    *,
+    mode: GatewayMode,
+    mode_label: str,
+) -> AgentReply:
+    try:
+        ensure_tracing_disabled()
+    except TracingPolicyViolationError:
         return AgentReply(
             kind="error",
-            text="O catálogo não respondeu. Tente novamente em instantes.",
+            text="Execução bloqueada: desative variáveis externas de tracing (LANGSMITH/LANGCHAIN) no ambiente.",
+            mode=mode,
+            mode_label=mode_label,
         )
-    except Exception as ex:  # falha do modelo, JSON inválido etc.
-        print(f"Erro: {ex}")
+
+    request_id = f"ui-{uuid.uuid4().hex[:12]}"
+    effective_limit = request_payload.limit or 10
+    retrieval_limit = max(30, effective_limit)
+    sanitized_history = sanitize_conversation_history(
+        request_payload.conversation_history,
+        request_payload.message,
+    )
+
+    result = orchestrator.run(
+        request_payload.message,
+        budget_brl=request_payload.budget_brl,
+        profile_id=request_payload.profile_id,
+        limit=retrieval_limit,
+        request_id=request_id,
+        conversation_history=sanitized_history,
+    )
+
+    if result.status == ExecutionStatus.ERROR:
+        mapped = map_orchestration_error(result.error)
+        return AgentReply(kind="error", text=mapped.message, mode=mode, mode_label=mode_label)
+
+    if result.status == ExecutionStatus.INVALID_PLAN:
+        return AgentReply(
+            kind="no_results",
+            text=(
+                "Não consegui montar um plano de busca válido para esse pedido. "
+                "Informe uma das categorias suportadas (notebook, smartphone, monitor ou fone de ouvido)."
+            ),
+            mode=mode,
+            mode_label=mode_label,
+        )
+
+    chat_resp = build_chat_response(
+        result,
+        request_id=request_id,
+        limit=effective_limit,
+        explicit_budget_brl=request_payload.budget_brl,
+        converter=converter,
+    )
+    return _chat_response_to_reply(chat_resp, mode=mode, mode_label=mode_label)
+
+
+def ask_agent(
+    message_or_history: str | Sequence[str],
+    *,
+    conversation_history: Sequence[Mapping[str, str]] | None = None,
+    budget_brl: Decimal | None = None,
+    profile_id: str | None = None,
+    limit: int = 12,
+    environ: Mapping[str, str] | None = None,
+    http_client: httpx.Client | None = None,
+) -> AgentReply:
+    """Executa um turno conversacional de busca semântica para a interface Streamlit."""
+    env = _load_effective_environ(environ)
+    try:
+        settings = load_settings(environ=env)
+    except ValueError as exc:
         return AgentReply(
             kind="error",
-            text="Não consegui interpretar seu pedido agora. Tente novamente.",
+            text=f"Configuração inválida no ambiente: {exc}",
+            mode="demo",
+            mode_label="Erro de Configuração",
         )
-    return AgentReply(kind="results", payload=result)
+
+    mode, mode_label = resolve_gateway_mode(settings, environ=env)
+    message, validated_history = _normalize_inputs(message_or_history, conversation_history)
+    if not message:
+        return AgentReply(
+            kind="clarification",
+            text="Conte qual produto você procura, para qual uso e até quanto pretende investir.",
+            mode=mode,
+            mode_label=mode_label,
+        )
+
+    safe_limit = min(max(1, limit), settings.search_max_limit)
+    try:
+        chat_request = ChatRequest(
+            message=message[:500],
+            conversation_history=validated_history[-settings.chat_max_history_messages :],
+            budget_brl=budget_brl,
+            profile_id=profile_id,
+            limit=safe_limit,
+        )
+    except ValueError as exc:
+        return AgentReply(kind="error", text=f"Entrada inválida: {exc}", mode=mode, mode_label=mode_label)
+
+    if mode == "api":
+        return _call_http_api(
+            chat_request,
+            settings=settings,
+            env=env,
+            mode_label=mode_label,
+            http_client=http_client,
+        )
+
+    if mode == "direct":
+        if not (settings.is_gemini_configured and settings.is_ebay_configured):
+            missing: list[str] = []
+            if not settings.is_gemini_configured:
+                missing.append("GEMINI_API_KEY")
+            if not settings.is_ebay_configured:
+                missing.append("EBAY_CLIENT_ID e EBAY_CLIENT_SECRET")
+            return AgentReply(
+                kind="error",
+                text=f"Modo direto selecionado, mas faltam credenciais válidas no .env: {', '.join(missing)}.",
+                mode="direct",
+                mode_label=mode_label,
+            )
+        try:
+            orchestrator, converter = _DIRECT_RUNTIME.get_or_create(settings)
+            return _run_orchestrator_turn(
+                orchestrator,
+                converter,
+                chat_request,
+                mode="direct",
+                mode_label=mode_label,
+            )
+        except Exception as exc:
+            logging.getLogger("buscai.ui").warning("direct_gateway_error: %s", type(exc).__name__)
+            return AgentReply(
+                kind="error",
+                text="Ocorreu uma falha ao consultar os provedores externos. Verifique suas credenciais e conexão.",
+                mode="direct",
+                mode_label=mode_label,
+            )
+
+    demo_orchestrator, demo_converter = build_demo_orchestrator(
+        usd_brl_rate=settings.usd_brl_rate,
+        rate_updated_at=settings.usd_brl_rate_updated_at,
+    )
+    return _run_orchestrator_turn(
+        demo_orchestrator,
+        demo_converter,
+        chat_request,
+        mode="demo",
+        mode_label=mode_label,
+    )

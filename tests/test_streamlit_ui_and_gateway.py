@@ -1,0 +1,240 @@
+"""Testes automatizados da interface Streamlit e do gateway de integração (v0.2.0)."""
+
+from __future__ import annotations
+
+import importlib.util
+from decimal import Decimal
+from pathlib import Path
+
+import httpx
+import pytest
+
+from buscai.app.service.agent_gateway import ask_agent, resolve_gateway_mode
+from buscai.app.ui import components as c
+
+ROOT = Path(__file__).resolve().parents[1]
+APP_FILE = ROOT / "src" / "buscai" / "app" / "app.py"
+
+
+def test_resolve_gateway_mode_priority_and_fallbacks() -> None:
+    mode, label = resolve_gateway_mode(environ={"BUSCAAI_UI_MODE": "demo"})
+    assert mode == "demo"
+    assert "Demo" in label
+
+    mode_mock, _ = resolve_gateway_mode(environ={"BUSCAAI_USE_MOCK": "1"})
+    assert mode_mock == "demo"
+
+    mode_api_auto, _ = resolve_gateway_mode(
+        environ={"BUSCAAI_UI_MODE": "auto", "BUSCAAI_API_URL": "http://127.0.0.1:8000"}
+    )
+    assert mode_api_auto == "api"
+
+    mode_direct_auto, _ = resolve_gateway_mode(
+        environ={
+            "BUSCAAI_UI_MODE": "auto",
+            "GEMINI_API_KEY": "valid_test_gemini_secret_123456",
+            "EBAY_CLIENT_ID": "real_ebay_client_id_123",
+            "EBAY_CLIENT_SECRET": "real_ebay_client_secret_123",
+        }
+    )
+    assert mode_direct_auto == "direct"
+
+    mode_fallback, _ = resolve_gateway_mode(
+        environ={
+            "BUSCAAI_UI_MODE": "auto",
+            "GEMINI_API_KEY": "valid_test_gemini_secret_123456",
+            "EBAY_CLIENT_ID": "coloque_seu_client_id_aqui",
+            "EBAY_CLIENT_SECRET": "coloque_seu_client_secret_aqui",
+        }
+    )
+    assert mode_fallback == "demo"
+
+
+def test_demo_gateway_clarification_results_rejection_and_zero_stdout(capsys: pytest.CaptureFixture[str]) -> None:
+    env = {"BUSCAAI_UI_MODE": "demo", "USD_BRL_RATE": "5.50"}
+
+    # 1. Pedido vago -> esclarecimento
+    clar = ask_agent("notebook", environ=env)
+    assert clar.kind == "clarification"
+    assert clar.text and "orçamento" in clar.text.casefold()
+
+    # 2. Continuação multi-turn -> resultados ranqueados com deduplicação e explicabilidade
+    history = [
+        {"role": "user", "content": "notebook"},
+        {"role": "assistant", "content": clar.text},
+    ]
+    ok = ask_agent(
+        "quero 16GB RAM até R$ 4.500 para programar",
+        conversation_history=history,
+        profile_id="study",
+        environ=env,
+    )
+    assert ok.kind == "results"
+    assert ok.payload is not None
+    sr = ok.payload.search_results
+    assert sr is not None
+    assert sr.status == "ok"
+    assert sr.detected_category == "notebook"
+    assert sr.profile_id == "study"
+    assert sr.total_products >= 1
+    assert sr.rejected_count >= 1  # candidatos de 8GB ou acima do orçamento descartados
+
+    top_group = sr.products[0]
+    assert top_group.explanation.reasons
+    assert c.effective_group_price_brl(top_group) is not None
+
+    # Resumo conversacional seguro não vaza URLs nem IDs de anúncios
+    summary = ok.payload.conversation_context.assistant_turn_summary
+    assert "ebay.com" not in summary.casefold()
+    assert "demo-nb-" not in summary.casefold()
+
+    # 3. Restrição rígida impossível -> rejeição preservada (nunca relaxa hard constraint)
+    rejected = ask_agent(
+        "notebook 32GB RAM até R$ 1.500",
+        budget_brl=Decimal("1500"),
+        environ=env,
+    )
+    assert rejected.kind == "no_results"
+    assert rejected.payload is not None
+    assert rejected.payload.status == "all_rejected"
+
+    # 4. Compatibilidade retroativa com lista de strings e zero saída em stdout
+    legacy = ask_agent(["fone bluetooth com ANC até R$ 2.000"], environ=env)
+    assert legacy.kind == "results"
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+
+
+def test_api_gateway_mode_calls_v1_chat_with_auth_and_handles_errors() -> None:
+    env_missing_key = {
+        "BUSCAAI_UI_MODE": "api",
+        "BUSCAAI_API_URL": "http://buscai.local",
+        "BUSCAAI_API_KEYS": "coloque_sua_chave_aqui",
+    }
+    missing_reply = ask_agent("notebook 16gb", environ=env_missing_key)
+    assert missing_reply.kind == "error"
+    assert "BUSCAAI_UI_API_KEY" in (missing_reply.text or "")
+
+    demo_reply = ask_agent("monitor 27 pol IPS 144Hz até R$ 2.500", environ={"BUSCAAI_UI_MODE": "demo"})
+    assert demo_reply.payload is not None
+    sample_json = demo_reply.payload.model_dump(mode="json")
+
+    captured_headers: dict[str, str] = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.url.path == "/v1/chat"
+        captured_headers.update(dict(req.headers))
+        return httpx.Response(200, json=sample_json)
+
+    env_ok = {
+        "BUSCAAI_UI_MODE": "api",
+        "BUSCAAI_API_URL": "http://buscai.local",
+        "BUSCAAI_UI_API_KEY": "valid_ui_b2b_secret_key",
+    }
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        api_reply = ask_agent("monitor 27 pol IPS 144Hz até R$ 2.500", environ=env_ok, http_client=client)
+
+    assert api_reply.kind == "results"
+    assert api_reply.mode == "api"
+    assert captured_headers.get("x-api-key") == "valid_ui_b2b_secret_key"
+
+
+def test_ui_components_render_ranked_groups_and_escape_untrusted_html() -> None:
+    reply = ask_agent("notebook Lenovo 16GB RAM até R$ 4.500", environ={"BUSCAAI_UI_MODE": "demo"})
+    assert reply.payload is not None and reply.payload.search_results is not None
+    sr = reply.payload.search_results
+
+    # Injeta título/URL maliciosos em cópia para garantir sanitização contra XSS
+    malicious_offer = sr.products[0].offers[0].model_copy(
+        update={"item_web_url": "javascript:alert(1)", "brand": "<script>alert(1)</script>"}
+    )
+    malicious_group = sr.products[0].model_copy(
+        update={"canonical_title": "Notebook <b>XSS</b>", "offers": [malicious_offer]}
+    )
+
+    panel_html = c.results_panel(
+        [malicious_group],
+        count=1,
+        total_offers=1,
+        rejected_count=sr.rejected_count,
+        filtered=False,
+        warnings=sr.warnings,
+    )
+    assert "<script>" not in panel_html
+    assert "&lt;script&gt;" in panel_html
+    assert "javascript:alert" not in panel_html
+    assert "Notebook &lt;b&gt;XSS&lt;/b&gt;" in panel_html
+
+    summary_html = c.search_summary_box(sr, applied_budget_brl=Decimal("4500"), last_user_query="notebook 16gb")
+    assert "Resumo da Busca" in summary_html
+    assert "R&#36; 4.500,00" in summary_html
+
+
+def test_light_theme_config_and_dropdown_css_rules_present() -> None:
+    import tomllib
+    from buscai.app.ui.styles import GLOBAL_CSS
+
+    cfg = tomllib.loads((ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
+    assert cfg["theme"]["base"] == "light"
+    assert '[data-baseweb="popover"]' in GLOBAL_CSS
+    assert 'ul[role="listbox"]' in GLOBAL_CSS
+    assert 'li[role="option"]' in GLOBAL_CSS
+
+
+def test_untested_title_under_used_condition_is_classified_as_parts() -> None:
+    from buscai.search.models import Candidate
+    from buscai.semantic.representation import extract_product_attributes
+
+    cand = Candidate(
+        item_id="ebay-untested-1",
+        source="ebay",
+        title="Bose Black Wireless Bluetooth ANC Over The Ear Headphones Not Tested NCL",
+        price=Decimal("51.83"),
+        currency="USD",
+        condition="Used",
+        categories=("Headphones",),
+    )
+    attrs = extract_product_attributes(cand)
+    assert attrs.condition_bucket == "parts"
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("streamlit") is None,
+    reason="Extra opcional [ui] (streamlit) não instalado.",
+)
+def test_streamlit_apptest_navigation_search_and_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("BUSCAAI_UI_MODE", "demo")
+
+    at = AppTest.from_file(str(APP_FILE), default_timeout=15)
+    at.query_params["page"] = "busca"
+    at.run()
+    assert not at.exception
+
+    # Envia pedido completo no formulário de busca
+    msg_inputs = [ti for ti in at.text_input if ti.label == "Mensagem"]
+    assert len(msg_inputs) == 1
+    msg_inputs[0].set_value("notebook 16GB RAM até R$ 4.500 para estudos")
+
+    submit_buttons = [btn for btn in at.button if btn.label == "Enviar"]
+    assert len(submit_buttons) == 1
+    submit_buttons[0].click()
+    at.run()
+    assert not at.exception
+
+    # Deve ter redirecionado para a tela de resultados com produtos renderizados
+    assert at.session_state["page"] == "resultados"
+    rendered_html = "\n".join(m.value for m in at.markdown)
+    assert "Recomendações Ordenadas" in rendered_html
+    assert "Lenovo IdeaPad Slim 5" in rendered_html
+    assert "Detalhes da avaliação" in rendered_html
+
+    # Testa ordenação instantânea por menor preço sem disparar nova chamada externa
+    sort_boxes = [sb for sb in at.selectbox if sb.label == "Ordenar resultados"]
+    assert len(sort_boxes) == 1
+    sort_boxes[0].set_value("price_asc")
+    at.run()
+    assert not at.exception
+    assert at.session_state["sort_by"] == "price_asc"

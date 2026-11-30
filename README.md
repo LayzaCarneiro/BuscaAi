@@ -78,12 +78,20 @@ flowchart TD
 
 ### 1. Criar ambiente virtual e instalar dependências
 
+**macOS / Linux:**
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -U pip
+pip install -e ".[dev,semantic,ui]"
+```
+
 **Windows PowerShell:**
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -U pip
-pip install -e ".[dev,semantic]"
+pip install -e ".[dev,semantic,ui]"
 ```
 
 **Para instalação reproduzível de produção (com hashes SHA-256):**
@@ -113,13 +121,43 @@ python scripts/preload_embedding_model.py
 
 ### 4. Iniciar a API localmente
 
+**macOS / Linux:**
+```bash
+PYTHONPATH=src uvicorn buscai.api.app:app --env-file .env --host 127.0.0.1 --port 8000 --workers 1
+```
+
+**Windows PowerShell:**
 ```powershell
 $env:PYTHONPATH = "src"
-uvicorn buscai.api.app:app --host 127.0.0.1 --port 8000 --workers 1
+uvicorn buscai.api.app:app --env-file .env --host 127.0.0.1 --port 8000 --workers 1
 ```
 
 - **Swagger UI:** `http://127.0.0.1:8000/docs`
 - **OpenAPI JSON:** `http://127.0.0.1:8000/openapi.json`
+
+### 5. Interface Web Streamlit e CLI E2E (Desenvolvimento / Demonstração)
+
+Para explorar o fluxo completo visualmente no navegador (requer o extra `[ui]`):
+
+```bash
+streamlit run src/buscai/app/app.py
+```
+
+A interface controla automaticamente o modo de operação via `BUSCAAI_UI_MODE`:
+- `auto` *(padrão)*: usa `api` se `BUSCAAI_API_URL` estiver definida, `direct` se `GEMINI_API_KEY` + `EBAY_CLIENT_ID`/`EBAY_CLIENT_SECRET` forem válidas no `.env`, ou `demo` caso contrário.
+- `api`: consome `POST /v1/chat` da API FastAPI autenticando com `BUSCAAI_UI_API_KEY` (ou `BUSCAAI_API_KEYS`).
+- `direct`: executa `SearchOrchestrator` diretamente em memória no processo Python.
+- `demo`: modo offline determinístico com catálogo sintético nas 4 categorias MVP, passando pelo pipeline real de deduplicação, validação por evidências e reranking explicável.
+
+Para rodar o pipeline ponta a ponta diretamente no terminal:
+
+```bash
+# Modo demo offline (sem chaves externas)
+python scripts/run_e2e_search.py --demo "notebook para programar até 4500 reais" --show-offers
+
+# Modo real (requer GEMINI_API_KEY, EBAY_CLIENT_ID e EBAY_CLIENT_SECRET no .env)
+python scripts/run_e2e_search.py "fone bluetooth com ANC" --profile best_value --top 3
+```
 
 ---
 
