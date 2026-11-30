@@ -61,7 +61,19 @@ A interface em `src/buscai/app/` foi desconectada do fluxo legado (`DummyJsonCat
   - Cliente HTTP `/v1/chat` autenticado via `MockTransport`.
   - Sanitização anti-XSS e bloqueio de URLs `javascript:` nos componentes HTML.
   - Simulação ponta a ponta *headless* da aplicação Streamlit com `streamlit.testing.v1.AppTest`.
-- **Resultados verificados:**
-  - `pytest -m "not ebay_live and not semantic_real"`: **429 aprovados, 0 falhas**
-  - `pytest -m semantic_real` (com modelo real `intfloat/multilingual-e5-small`): **13 aprovados, 0 falhas**
-  - `ruff check` / `mypy` / `pip check`: **100% aprovados sem erros**
+---
+
+## 5. Expansão para Busca Aberta Universal (`feat/open-category-search`)
+
+Liberada a busca inteligente para **qualquer categoria de produto** na eBay Browse API (`EBAY_US`), preservando 100% da validação especialista profunda nas 4 categorias do registro (`notebook`, `smartphone`, `monitor` e `fone de ouvido`):
+
+1. **Extração bilíngue enxuta (`src/userintent/schema.py` & `src/userintent/prompt.py`):**
+   - Adicionado o campo opcional `search_query_en` em `UserIntent`, instruindo o Gemini a fornecer os termos objetivos de busca do produto já em inglês comercial (`EN-US`) sem valores monetários nem adjetivos subjetivos.
+2. **Planejamento determinístico híbrido (`src/buscai/search/query_builder.py`):**
+   - Adicionados `OPEN_CATEGORY_EN_MAP`, `translate_open_category_en()` e `sanitize_open_search_query_en()` (que higieniza `search_query_en` removendo eventuais cláusulas de preço/moeda e palavras subjetivas), além de extratores universais de medidas (`pessoas/lugares`, `litros`, `volts`, `bar`, `inox`, `impermeável`, `mecânico`, `ergonômico`).
+3. **Validação universal com bloqueio de acessórios avulsos (`src/buscai/validation/validator.py`):**
+   - Criado `_evaluate_open_category_criterion()`: confirma evidência da categoria aberta em `categories` ou `title` da eBay e **rejeita automaticamente capas, películas, cabos, caixas vazias e peças de reposição** quando o usuário pediu o produto principal (liberando acessórios apenas quando pedidos explicitamente, ex.: *"capa para tablet"*).
+   - Atributos livres em PT-BR sem tradução literal cadastrada em categorias abertas são tratados como `soft` para avaliação semântica multilíngue pelo `intfloat/multilingual-e5-small`, evitando falsos negativos por idioma enquanto mantém orçamento, marca, condição funcional e especificações mapeadas como restrições rígidas (`hard`).
+4. **Testes dedicados (`tests/test_open_category_search.py`):**
+   - Cobertura unitária e de integração (435 testes offline passando + validação real na API da eBay em categorias abertas como *cafeteira expresso*, *teclado mecânico* e *barraca de camping*).
+
