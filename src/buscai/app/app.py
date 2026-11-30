@@ -1,4 +1,4 @@
-"""BuscaAI - Interface Streamlit anos 2000 limpa e integrada ao pipeline semântico v0.2.0.
+"""BuscaAI - Interface Streamlit anos 2000 fiel à identidade visual e integrada ao pipeline v0.2.0.
 
 Execução a partir da raiz do repositório:
     streamlit run src/buscai/app/app.py
@@ -31,7 +31,7 @@ from buscai.app.ui import components as c  # noqa: E402
 from buscai.app.ui.styles import GLOBAL_CSS  # noqa: E402
 
 PAGE_SIZE = 5
-ENTRY_PAGES = ("home", "busca", "resultados")
+ENTRY_PAGES = ("home", "como_funciona", "busca", "resultados")
 
 PROFILE_OPTIONS: tuple[tuple[str, str], ...] = (
     ("auto", "Automático (pelo seu texto)"),
@@ -52,8 +52,8 @@ SORT_OPTIONS: tuple[tuple[str, str], ...] = (
 QUICK_EXAMPLES: tuple[tuple[str, str], ...] = (
     ("💻 Notebook p/ programar", "notebook Lenovo 16GB RAM SSD 512GB até R$ 4.800 para programar"),
     ("🎧 Fone Bluetooth ANC", "fone de ouvido bluetooth com cancelamento de ruído ANC até R$ 1.800"),
-    ("☕ Cafeteira Expresso", "cafeteira expresso inox até R$ 1.800"),
-    ("⌨️ Teclado Mecânico", "teclado mecânico sem fio Logitech até R$ 900"),
+    ("📖 Livro Clean Code", "livro Clean Code programação até R$ 350"),
+    ("🎮 Console Portátil", "console videogame portátil OLED até R$ 3.200"),
 )
 
 st.set_page_config(
@@ -82,6 +82,14 @@ def parse_price(text: str) -> Decimal | None:
     return number
 
 
+def navigate_to(page: str) -> None:
+    """Navega entre páginas internas mantendo st.session_state e query_params alinhados."""
+    target = page if page in ENTRY_PAGES else "home"
+    st.session_state.page = target
+    st.session_state.last_url_page = target
+    st.query_params["page"] = target
+
+
 def queue_user_message(message: str, *, profile_code: str | None = None) -> None:
     ss = st.session_state
     clean_msg = message.strip()
@@ -90,17 +98,30 @@ def queue_user_message(message: str, *, profile_code: str | None = None) -> None
     if profile_code is not None:
         ss.selected_profile = profile_code
     ss.chat_error = None
-    ss.page = "busca"
+    navigate_to("busca")
     ss.messages.append({"role": "user", "text": clean_msg})
     ss.pending_user_text = clean_msg
     ss.pending_budget = None
     ss.awaiting_agent = True
 
 
+def start_fresh_search(message: str, *, profile_code: str | None = None) -> None:
+    """Inicia uma nova busca limpa (ex.: clique em Categoria na Home ou busca direta)."""
+    reset_conversation()
+    queue_user_message(message, profile_code=profile_code)
+
+
 def init_state() -> None:
     ss = st.session_state
-    requested = st.query_params.get("page", "home")
-    ss.setdefault("page", requested if requested in ENTRY_PAGES else "home")
+    raw_url_page = st.query_params.get("page")
+    valid_url_page = raw_url_page if raw_url_page in ENTRY_PAGES else None
+
+    ss.setdefault("page", valid_url_page or "home")
+    ss.setdefault("last_url_page", valid_url_page)
+    if valid_url_page is not None and valid_url_page != ss.last_url_page:
+        ss.page = valid_url_page
+        ss.last_url_page = valid_url_page
+
     ss.setdefault("messages", [])
     ss.setdefault("llm_history", [])
     ss.setdefault("awaiting_agent", False)
@@ -115,7 +136,6 @@ def init_state() -> None:
     ss.setdefault("filter_error", None)
     ss.setdefault("filter_nonce", 0)
     ss.setdefault("result_page", 1)
-    ss.setdefault("prefill_consumed", False)
     ss.setdefault("mode_override", None)
     ss.setdefault("admin_unlocked", False)
     ss.setdefault("admin_error", None)
@@ -124,14 +144,14 @@ def init_state() -> None:
     ss.mode_label = status.mode_label
 
     prefill_query = st.query_params.get("q", "").strip()
-    if prefill_query and not ss.prefill_consumed and not ss.messages:
-        ss.prefill_consumed = True
-        queue_user_message(prefill_query)
+    if prefill_query:
+        st.query_params.pop("q", None)
+        start_fresh_search(prefill_query)
 
 
 def reset_conversation() -> None:
     ss = st.session_state
-    ss.page = "busca"
+    navigate_to("busca")
     ss.messages = []
     ss.llm_history = []
     ss.awaiting_agent = False
@@ -216,7 +236,7 @@ def render_mode_switcher() -> None:
                 md(
                     '<div class="mode-note">Executando em <b>Modo Demo</b> (catálogo demonstrativo offline, '
                     "zero consumo de cota). Para ligar a API Real globalmente, defina "
-                    "<code>BUSCAAI_UI_MODE=\"direct\"</code> e as chaves nos Secrets do servidor.</div>"
+                    '<code>BUSCAAI_UI_MODE="direct"</code> e as chaves nos Secrets do servidor.</div>'
                 )
 
 
@@ -228,7 +248,36 @@ def render_page_footer() -> None:
 # ---------- Tela: Home ----------
 def render_home() -> None:
     render_chrome_header("home")
-    md(c.home_body())
+    with st.container(key="home_portal"):
+        col_left, col_stage, col_right = st.columns([1.08, 2.54, 1.22], gap="medium", vertical_alignment="center")
+        with col_left:
+            md(c.categories_box())
+        with col_stage:
+            with st.container(key="palco_home"):
+                md(c.home_stage_top())
+                with st.form("form_home_busca", clear_on_submit=True):
+                    h_col_in, h_col_btn = st.columns([3.8, 1.15], vertical_alignment="bottom", gap="small")
+                    home_query = h_col_in.text_input(
+                        "O que você procura?",
+                        placeholder="Ex.: notebook 16GB RAM até R$ 4.500 para programar",
+                        label_visibility="collapsed",
+                    )
+                    home_sent = h_col_btn.form_submit_button("🔍 Buscar", use_container_width=True)
+                md(c.home_stage_bottom())
+        with col_right:
+            md(c.why_use_box())
+
+    if home_sent and home_query.strip():
+        start_fresh_search(home_query.strip())
+        st.rerun()
+
+    render_page_footer()
+
+
+# ---------- Tela: Como Funciona ----------
+def render_how_it_works() -> None:
+    render_chrome_header("como_funciona")
+    md(c.how_it_works_page())
     render_page_footer()
 
 
@@ -238,7 +287,7 @@ def render_assistant() -> None:
     busy = bool(ss.awaiting_agent)
 
     with st.container(key="janela_assistente"):
-        md(c.window_header("Assistente de Compras"))
+        md(c.window_header("Assistente Semântico de Compras", c.SLOGAN))
         md(c.chat_log(ss.messages, typing=busy))
 
         with st.form("form_busca", clear_on_submit=True):
@@ -276,8 +325,8 @@ def render_assistant() -> None:
         if ss.search_result is not None and not busy:
             with st.container(key="acoes_secundarias"):
                 b_col1, b_col2 = st.columns(2, gap="small")
-                if b_col1.button("Ver resultados atuais »", key="ver_ultimos", use_container_width=True):
-                    ss.page = "resultados"
+                if b_col1.button("Ver recomendações atuais »", key="ver_ultimos", use_container_width=True):
+                    navigate_to("resultados")
                     st.rerun()
                 if b_col2.button("Recomeçar conversa", key="limpar_chat", use_container_width=True):
                     reset_conversation()
@@ -329,7 +378,7 @@ def process_pending() -> None:
                 "text": f"Pronto! Selecionei {total_p} opção(ões) verificada(s) para o seu pedido.",
             }
         )
-        ss.page = "resultados"
+        navigate_to("resultados")
     else:
         ss.messages.append(
             {
@@ -458,7 +507,7 @@ def render_filters(search_resp: Any, applied_budget_brl: Decimal | None) -> None
         with st.container(key="acoes_secundarias"):
             a_col1, a_col2 = st.columns(2, gap="small")
             if a_col1.button("💬 Ver chat", key="refinar_chat", use_container_width=True):
-                ss.page = "busca"
+                navigate_to("busca")
                 st.rerun()
             if a_col2.button("« Nova busca", key="nova_busca", use_container_width=True):
                 reset_conversation()
@@ -577,6 +626,7 @@ md(f"<style>{GLOBAL_CSS}</style>")
 
 PAGES = {
     "home": render_home,
+    "como_funciona": render_how_it_works,
     "busca": render_search,
     "resultados": render_results,
 }

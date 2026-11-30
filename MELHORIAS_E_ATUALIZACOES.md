@@ -89,3 +89,20 @@ Liberada a busca inteligente para **qualquer categoria de produto** na eBay Brow
    - Adicionada gaveta discreta no rodapé (`⚙ Motor atual`) que permite ao apresentador destravar a **API Real apenas na própria sessão** via `BUSCAAI_ADMIN_PASSCODE` (comparação em tempo constante com `secrets.compare_digest`), ou alternar livremente entre Demo e Ao Vivo em ambiente local.
    - Documentado o passo a passo completo em [`DEPLOY_DEMO_URL.md`](DEPLOY_DEMO_URL.md).
 
+---
+
+## 9. Alinhamento à Proposta Original e Identidade Visual Anos 2000 (`feat/brand-identity-alignment`)
+
+- **Identidade de marca, slogan e créditos oficiais:**
+  - Barra superior retrô com ícone pixelado de carrinho + **`BuscaAI - Guia de Compras Inteligente`**.
+  - Cabeçalho do portal com logo **`BUSCAAI`** + slogan oficial **`Busca inteligente. Escolhas melhores.`**, navegação funcional (`Home`, `Como Funciona`, `Buscar`, `Recomendações`) e selo retrô com cadeado pixel art (`COMPRA CONSCIENTE / Ofertas validadas por evidência`).
+  - Rodapé institucional unificado com **`BuscaAI — Busca inteligente. Escolhas melhores.`**, **`Trabalho de Extensão 3`** e **`© Layza, Erley, Gustavo, Jonas e Waldeney - All rights reserved`**.
+- **Home fiel ao mockup da equipe + busca imediata:**
+  - Coluna esquerda **`Categorias`** com as 7 categorias da identidade visual (`Informática`, `Eletrônicos`, `Livros`, `Casa & Decoração`, `Esportes`, `Moda` e `Games`) + atalho `» Ver todas (busca livre)`, todas operacionais tanto em Modo Demo quanto na API Real.
+  - Palco central com logo **`BuscaAI`**, subtítulos **`Guia de Compras Inteligente`** e **`Sistema Semântico de Recomendação`**, os 4 pilares (`🔍 Busque`, `📖 Compare`, `⭐ Recomende`, `📊 Economize`), **barra de busca direta na própria Home** e faixa retrô **`NOVO!`** sem poluição visual.
+  - Coluna direita **`Por que usar o BuscaAI?`** com destaques objetivos em estilo Web 1.0.
+- **Nova página `Como Funciona` (`?page=como_funciona`):** explica de forma clara e visual as 5 etapas do Sistema Semântico de Recomendação e apresenta a ficha acadêmica do Trabalho de Extensão 3.
+- **Expansão do Modo Demo e normalização de acentos:** adicionados itens demonstrativos realistas para `Livros`, `Esportes`, `Moda` e `Games` em `demo_provider.py` + normalização Unicode (`NFKD`) para consultas acentuadas em PT-BR (`tênis`, `câmera`, `relógio`, etc.).
+- **Otimização do preview social (`README.md`):** abertura do `README.md` ajustada com título, subtítulo e slogan oficiais para alimentar o preview automático de compartilhamento no Streamlit Community Cloud.
+
+

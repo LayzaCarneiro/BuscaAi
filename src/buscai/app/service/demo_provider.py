@@ -8,6 +8,7 @@ Semântica -> Validação por Evidências -> Relaxamento -> Reranking Multicrit�
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 
@@ -51,6 +52,13 @@ _KNOWN_BRANDS: tuple[str, ...] = (
     "DeLonghi",
     "Breville",
     "Canon",
+    "Nintendo",
+    "Valve",
+    "ASICS",
+    "Nike",
+    "Adidas",
+    "Columbia",
+    "Seiko",
 )
 
 _FEATURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -119,6 +127,9 @@ class DemoIntentExtractor:
         user_turns.append(user_text.strip())
         combined = " ".join(t for t in user_turns if t)
         lowered = combined.casefold()
+        norm_lowered = "".join(
+            ch for ch in unicodedata.normalize("NFKD", lowered) if not unicodedata.combining(ch)
+        )
 
         detected_category: str | None = None
         open_query_en: str | None = None
@@ -129,7 +140,7 @@ class DemoIntentExtractor:
 
         if detected_category is None:
             for alias_pt, term_en in sorted(OPEN_CATEGORY_EN_MAP.items(), key=lambda kv: -len(kv[0])):
-                if re.search(rf"\b{re.escape(alias_pt)}\b", lowered):
+                if re.search(rf"\b{re.escape(alias_pt)}\b", norm_lowered):
                     detected_category = alias_pt
                     open_query_en = term_en
                     break
@@ -599,6 +610,158 @@ def _demo_catalog() -> dict[str, tuple[Candidate, ...]]:
                 details_loaded=True,
             ),
         ),
+        "book": (
+            Candidate(
+                item_id="demo-bk-901",
+                source="demo_ebay",
+                title="Clean Code: A Handbook of Agile Software Craftsmanship Robert C. Martin Book",
+                price=Decimal("36.90"),
+                currency="USD",
+                condition="New",
+                brand="Pearson",
+                model="Clean Code",
+                categories=("Books & Magazines", "Textbooks, Education & Reference"),
+                aspects={"Format": ("Paperback",), "Topic": ("Software Engineering", "Programming")},
+                item_web_url="https://www.ebay.com/itm/110000000901",
+                seller=SellerInfo(username="academic_books_us", feedback_percentage=Decimal("99.6"), feedback_score=18400),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=6),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-bk-902",
+                source="demo_ebay",
+                title="Designing Data-Intensive Applications Martin Kleppmann O'Reilly Book",
+                price=Decimal("44.50"),
+                currency="USD",
+                condition="New",
+                brand="O'Reilly",
+                model="Designing Data-Intensive Applications",
+                categories=("Books & Magazines", "Textbooks, Education & Reference"),
+                aspects={"Format": ("Paperback",), "Topic": ("Distributed Systems", "Architecture")},
+                item_web_url="https://www.ebay.com/itm/110000000902",
+                seller=SellerInfo(username="tech_press_direct", feedback_percentage=Decimal("99.4"), feedback_score=9300),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=5),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-bk-903",
+                source="demo_ebay",
+                title="The Pragmatic Programmer 20th Anniversary Edition Hardcover Book",
+                price=Decimal("41.00"),
+                currency="USD",
+                condition="New",
+                brand="Addison-Wesley",
+                model="The Pragmatic Programmer",
+                categories=("Books & Magazines", "Textbooks, Education & Reference"),
+                aspects={"Format": ("Hardcover",), "Topic": ("Software Development",)},
+                item_web_url="https://www.ebay.com/itm/110000000903",
+                seller=SellerInfo(username="campus_bookstore_ny", feedback_percentage=Decimal("99.1"), feedback_score=6200),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=7),
+                details_loaded=True,
+            ),
+        ),
+        "running_shoes": (
+            Candidate(
+                item_id="demo-sp-911",
+                source="demo_ebay",
+                title="ASICS Novablast 4 Men's Road Running Shoes Breathable Cushioning",
+                price=Decimal("124.00"),
+                currency="USD",
+                condition="New",
+                brand="ASICS",
+                model="Novablast 4",
+                categories=("Sporting Goods", "Athletic Shoes", "Running Shoes"),
+                aspects={"Brand": ("ASICS",), "Performance/Activity": ("Running & Jogging",)},
+                item_web_url="https://www.ebay.com/itm/110000000911",
+                seller=SellerInfo(username="runners_pro_outlet", feedback_percentage=Decimal("99.5"), feedback_score=10800),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=5),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-sp-912",
+                source="demo_ebay",
+                title="Nike Air Zoom Pegasus 41 Road Running Shoes Cushioning Black/White",
+                price=Decimal("118.00"),
+                currency="USD",
+                condition="New",
+                brand="Nike",
+                model="Pegasus 41",
+                categories=("Sporting Goods", "Athletic Shoes", "Running Shoes"),
+                aspects={"Brand": ("Nike",), "Performance/Activity": ("Running & Jogging",)},
+                item_web_url="https://www.ebay.com/itm/110000000912",
+                seller=SellerInfo(username="athletic_vault_us", feedback_percentage=Decimal("99.2"), feedback_score=7600),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=6),
+                details_loaded=True,
+            ),
+        ),
+        "jacket": (
+            Candidate(
+                item_id="demo-md-921",
+                source="demo_ebay",
+                title="Columbia Watertight II Waterproof Breathable Hooded Rain Jacket",
+                price=Decimal("69.00"),
+                currency="USD",
+                condition="New",
+                brand="Columbia",
+                model="Watertight II",
+                categories=("Clothing, Shoes & Accessories", "Coats, Jackets & Vests"),
+                aspects={"Brand": ("Columbia",), "Features": ("Waterproof", "Packable", "Breathable")},
+                item_web_url="https://www.ebay.com/itm/110000000921",
+                seller=SellerInfo(username="outdoor_apparel_co", feedback_percentage=Decimal("99.6"), feedback_score=13400),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=5),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-md-922",
+                source="demo_ebay",
+                title="The North Face Venture 2 DryVent Waterproof Windbreaker Jacket",
+                price=Decimal("98.00"),
+                currency="USD",
+                condition="New",
+                brand="The North Face",
+                model="Venture 2",
+                categories=("Clothing, Shoes & Accessories", "Coats, Jackets & Vests"),
+                aspects={"Features": ("Waterproof", "Windproof")},
+                item_web_url="https://www.ebay.com/itm/110000000922",
+                seller=SellerInfo(username="summit_gear_direct", feedback_percentage=Decimal("99.3"), feedback_score=8200),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=6),
+                details_loaded=True,
+            ),
+        ),
+        "console": (
+            Candidate(
+                item_id="demo-gm-931",
+                source="demo_ebay",
+                title="Nintendo Switch OLED Model 64GB White Portable Video Game Console",
+                price=Decimal("319.00"),
+                currency="USD",
+                condition="New",
+                brand="Nintendo",
+                model="Switch OLED",
+                categories=("Video Games & Consoles", "Video Game Consoles"),
+                aspects={"Brand": ("Nintendo",), "Storage Capacity": ("64 GB",), "Features": ("OLED", "Portable")},
+                item_web_url="https://www.ebay.com/itm/110000000931",
+                seller=SellerInfo(username="gaming_central_usa", feedback_percentage=Decimal("99.7"), feedback_score=19500),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=4),
+                details_loaded=True,
+            ),
+            Candidate(
+                item_id="demo-gm-932",
+                source="demo_ebay",
+                title="Valve Steam Deck OLED 512GB Handheld Portable Gaming Console",
+                price=Decimal("549.00"),
+                currency="USD",
+                condition="New",
+                brand="Valve",
+                model="Steam Deck OLED",
+                categories=("Video Games & Consoles", "Video Game Consoles"),
+                aspects={"Brand": ("Valve",), "Storage Capacity": ("512 GB",), "Features": ("OLED", "Portable")},
+                item_web_url="https://www.ebay.com/itm/110000000932",
+                seller=SellerInfo(username="pc_handheld_depot", feedback_percentage=Decimal("99.4"), feedback_score=6400),
+                shipping=ShippingInfo(free_shipping=True, cost=Decimal("0.00"), currency="USD", estimated_max_days=5),
+                details_loaded=True,
+            ),
+        ),
     }
 
 
@@ -633,6 +796,14 @@ class DemoSearchBackend:
             candidates = self._catalog["keyboard"]
         elif any(k in q_lower for k in ("camera", "mirrorless", "zv-e10", "eos")):
             candidates = self._catalog["camera"]
+        elif any(k in q_lower for k in ("book", "books", "livro", "clean code", "pragmatic")):
+            candidates = self._catalog["book"]
+        elif any(k in q_lower for k in ("running shoes", "sneaker", "tenis", "pegasus", "novablast")):
+            candidates = self._catalog["running_shoes"]
+        elif any(k in q_lower for k in ("jacket", "coat", "jaqueta", "columbia", "waterproof")):
+            candidates = self._catalog["jacket"]
+        elif any(k in q_lower for k in ("console", "nintendo", "switch", "steam deck", "videogame")):
+            candidates = self._catalog["console"]
         else:
             label = query.query_text.strip().title() or "Product"
             candidates = (

@@ -289,3 +289,73 @@ def test_streamlit_apptest_navigation_search_and_results(monkeypatch: pytest.Mon
     at.run()
     assert not at.exception
     assert at.session_state["sort_by"] == "price_asc"
+
+
+def test_brand_identity_elements_and_all_home_categories_in_demo_mode() -> None:
+    header_html = c.header("Modo Demo", active_page="home", has_results=False)
+    home_html = c.home_body()
+    how_html = c.how_it_works_page()
+    footer_html = c.footer()
+
+    assert "BuscaAI - Guia de Compras Inteligente" in header_html
+    assert "Busca inteligente. Escolhas melhores." in header_html
+    assert "Guia de Compras Inteligente" in home_html
+    assert "Sistema Semântico de Recomendação" in home_html
+    assert "Por que usar o BuscaAI?" in home_html
+    assert "NOVO!" in home_html
+    assert "Trabalho de Extensão 3" in footer_html
+    assert "Layza, Erley, Gustavo, Jonas e Waldeney - All rights reserved" in footer_html
+    assert "Trabalho de Extensão 3" in how_html
+
+    expected_categories = {
+        "Informática",
+        "Eletrônicos",
+        "Livros",
+        "Casa & Decoração",
+        "Esportes",
+        "Moda",
+        "Games",
+    }
+    assert {name for _, name, _ in c.CATEGORIES} == expected_categories
+
+    env = {"BUSCAAI_UI_MODE": "demo", "USD_BRL_RATE": "5.50"}
+    for _, cat_name, sample_query in c.CATEGORIES:
+        reply = ask_agent(sample_query, environ=env)
+        assert reply.kind == "results", f"Categoria da Home falhou no modo Demo: {cat_name}"
+        assert reply.payload is not None and reply.payload.search_results is not None
+        assert reply.payload.search_results.total_products >= 1
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("streamlit") is None,
+    reason="Extra opcional [ui] (streamlit) não instalado.",
+)
+def test_streamlit_apptest_home_direct_search_and_how_it_works(monkeypatch: pytest.MonkeyPatch) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("BUSCAAI_UI_MODE", "demo")
+
+    # 1. Página Como Funciona renderiza sem exceções
+    at_how = AppTest.from_file(str(APP_FILE), default_timeout=15)
+    at_how.query_params["page"] = "como_funciona"
+    at_how.run()
+    assert not at_how.exception
+    how_rendered = "\n".join(m.value for m in at_how.markdown)
+    assert "Sistema Semântico de Recomendação" in how_rendered
+    assert "Layza, Erley, Gustavo, Jonas e Waldeney" in how_rendered
+
+    # 2. Busca direta na própria Home redireciona e entrega recomendações
+    at_home = AppTest.from_file(str(APP_FILE), default_timeout=15)
+    at_home.run()
+    assert not at_home.exception
+    home_inputs = [ti for ti in at_home.text_input if ti.label == "O que você procura?"]
+    assert len(home_inputs) == 1
+    home_inputs[0].set_value("livro Clean Code programação até R$ 350")
+    home_btns = [btn for btn in at_home.button if "Buscar" in btn.label]
+    assert len(home_btns) == 1
+    home_btns[0].click()
+    at_home.run()
+    assert not at_home.exception
+    assert at_home.session_state["page"] == "resultados"
+    results_rendered = "\n".join(m.value for m in at_home.markdown)
+    assert "Clean Code" in results_rendered

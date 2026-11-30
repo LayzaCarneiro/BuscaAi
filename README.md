@@ -1,8 +1,12 @@
-# BUSCAAI — Sistema de Busca Inteligente e Recomendação de Produtos
+# BuscaAI — Guia de Compras Inteligente
 
-O **BUSCAAI** é um backend B2B de busca semântica e recomendação de produtos em marketplaces, com integração à **eBay Browse API** (`EBAY_US`).
+**Sistema Semântico de Recomendação · *Busca inteligente. Escolhas melhores.***
 
-Em vez de depender apenas de correspondência literal por palavras-chave ou ordenação simplista por menor preço, o sistema recebe consultas em linguagem natural (PT-BR), extrai a intenção estruturada via Google Gemini, planeja consultas adequadas ao catálogo da eBay, calcula similaridade semântica e deduplicação em memória com `intfloat/multilingual-e5-small`, valida candidatos por evidências concretas e ordena produtos e ofertas por **reranking multicritério com explicabilidade determinística**.
+O **BuscaAI** é um Guia de Compras Inteligente e Sistema Semântico de Recomendação que transforma pedidos em linguagem natural (PT-BR) em recomendações reais de produtos validadas por evidência, deduplicadas semanticamente e explicadas com transparência.
+
+Em vez de depender apenas de correspondência literal por palavras-chave ou ordenação simplista por menor preço, o sistema extrai a intenção estruturada via Google Gemini, planeja consultas determinísticas na **eBay Browse API** (`EBAY_US`), calcula similaridade semântica e deduplicação em memória com `intfloat/multilingual-e5-small`, valida candidatos por evidências concretas e ordena produtos e ofertas por **reranking multicritério explicável** — acompanhado de uma interface retrô inspirada na Web 1.0 dos anos 2000.
+
+> **Trabalho de Extensão 3** · Equipe: **© Layza, Erley, Gustavo, Jonas e Waldeney - All rights reserved**
 
 ---
 
@@ -268,3 +272,12 @@ pip check
 3. **Estado local ao processo (`InMemoryRateLimiter` e `QuotaGuard`):** por restrição arquitetural (sem Redis ou banco de dados), contadores de rate limit e cota diária eBay não são compartilhados entre múltiplas réplicas; em deploys com mais de 1 réplica, o limite `EBAY_DAILY_QUOTA_LIMIT` deve ser dividido entre as réplicas.
 4. **Câmbio USD/BRL manual:** a taxa configurada em `USD_BRL_RATE` é fixa por variável de ambiente e exige atualização operacional periódica.
 5. **Observabilidade por logs JSON:** a aplicação emite logs estruturados em `stdout`, sem endpoint nativo `/metrics` (Prometheus); métricas agregadas devem ser extraídas no coletor de logs da infraestrutura.
+
+---
+
+## Créditos Acadêmicos e Autoria
+
+- **Projeto:** BuscaAI - Guia de Compras Inteligente (*Sistema Semântico de Recomendação*)
+- **Slogan:** *Busca inteligente. Escolhas melhores.*
+- **Vínculo:** Trabalho de Extensão 3
+- **Equipe:** © Layza, Erley, Gustavo, Jonas e Waldeney - All rights reserved
