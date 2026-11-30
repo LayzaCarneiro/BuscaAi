@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from decimal import Decimal
 from typing import Any
 from urllib.parse import quote
@@ -64,14 +65,14 @@ PROFILE_LABELS: dict[str, str] = {
 }
 
 CRITERION_PT_LABELS: dict[str, str] = {
-    "cost_value": "Custo-benefício",
-    "budget_fit": "Adequação ao orçamento",
-    "technical_fit": "Requisitos técnicos",
-    "seller_reliability": "Reputação do vendedor",
-    "condition_quality": "Condição do produto",
-    "portability": "Portabilidade",
+    "cost_value": "Preço e custo-benefício",
+    "budget_fit": "Dentro do seu orçamento",
+    "technical_fit": "Atende ao que você pediu",
+    "seller_reliability": "Avaliação do vendedor",
+    "condition_quality": "Estado do produto",
+    "portability": "Fácil de transportar",
     "logistics": "Frete e entrega",
-    "semantic_relevance": "Relevância semântica",
+    "semantic_relevance": "Combina com sua busca",
 }
 
 CONDITION_PT_LABELS: dict[str, str] = {
@@ -104,38 +105,38 @@ WHY_USE_ITEMS: tuple[str, ...] = (
     "Recomendações personalizadas",
     "Comparação inteligente",
     "Melhores preços e custo-benefício",
-    "Validação real por evidência",
+    "Escolhas seguras e sem pegadinhas",
 )
 
 PIPELINE_STEPS: tuple[tuple[str, str, str], ...] = (
     (
-        "1. Compreensão da Intenção (PLN)",
-        "Você escreve naturalmente em português (produto, uso, marca, condição e teto em R$). "
-        "O extrator semântico estrutura requisitos rígidos e preferências flexíveis em conversa única ou multi-turn.",
+        "1. Conte o que você precisa do seu jeito",
+        "Escreva como falaria com um vendedor de confiança: qual produto procura, para que vai usar, "
+        "se prefere alguma marca e até quanto pretende gastar.",
         "🔍",
     ),
     (
-        "2. Planejamento Determinístico de Busca",
-        "O QueryBuilder traduz categorias abertas, especificações técnicas e orçamento (câmbio estimado USD ↔ BRL) "
-        "em consultas otimizadas para o catálogo da eBay Browse API.",
+        "2. Busca inteligente pelo sentido do pedido",
+        "Em vez de procurar só palavras repetidas, o BuscaAI entende a sua necessidade real e encontra "
+        "bons produtos mesmo quando o anúncio usa nomes diferentes.",
         "🧭",
     ),
     (
-        "3. Motor Semântico & Deduplicação E5",
-        "Embeddings vetoriais (multilingual-e5-small) medem a aderência real ao pedido e agrupam anúncios "
-        "do mesmo produto em um único card, preservando todas as ofertas para comparação.",
-        "🧠",
-    ),
-    (
-        "4. Validação por Evidências",
-        "Anúncios sem comprovação de requisitos obrigatórios, acessórios avulsos ou itens com defeito ('Not Tested') "
-        "são descartados; apenas preferências leves podem ser suavizadas com aviso transparente.",
+        "3. Sem anúncios repetidos nem pegadinhas",
+        "Juntamos ofertas iguais do mesmo modelo em um só lugar e deixamos de fora capas/acessórios avulsos, "
+        "produtos com defeito ou opções acima do seu limite de preço.",
         "🛡️",
     ),
     (
-        "5. Reranking Multicritério Explicável",
-        "Cada produto recebe nota de 0 a 100 ponderando custo-benefício, aderência técnica, orçamento, "
-        "reputação do vendedor e frete, com justificativa objetiva em português.",
+        "4. Comparação justa de preço, estado e vendedor",
+        "Levamos em conta o valor com frete, se o item é novo ou usado, a reputação de quem vende e o quanto "
+        "ele resolve o seu objetivo, gerando uma nota simples de 0 a 100.",
+        "⚖️",
+    ),
+    (
+        "5. Explicação clara para você decidir rápido",
+        "Cada recomendação mostra de forma direta os pontos positivos e o que vale conferir antes da compra, "
+        "sem letras miúdas.",
         "⭐",
     ),
 )
@@ -233,8 +234,8 @@ def site_header(active_page: str = "home", *, has_results: bool = False) -> str:
         <div class="seal">
           {LOCK_SVG}
           <div>
-            <div class="seal-title">COMPRA CONSCIENTE</div>
-            <div class="seal-sub">Ofertas validadas por evidência</div>
+            <div class="seal-title">COMPRA INTELIGENTE</div>
+            <div class="seal-sub">Anúncios checados para você</div>
           </div>
         </div>
         </div>
@@ -323,7 +324,7 @@ def home_stage_bottom() -> str:
         <div class="bw stage-bottom">
           <div class="novo-strip">
             <span class="novo-badge">NOVO!</span>
-            <span>Agora com busca semântica aberta em qualquer categoria!</span>
+            <span>Agora com recomendações ainda mais inteligentes!</span>
             {_link("Saiba mais", HOW_HREF)}
           </div>
         </div>
@@ -360,9 +361,9 @@ def how_it_works_page() -> str:
             </div>
             <div class="how-body">
               <div class="how-intro">
-                Diferente de buscadores comuns que dependem apenas de palavras-chave exatas ou ordenam
-                cegamente pelo menor preço, o <b>{BUSCAAI}</b> interpreta sua necessidade em linguagem natural,
-                valida especificações técnicas por evidência e explica cada recomendação.
+                Diferente de buscadores comuns que só comparam palavras soltas ou listam qualquer item pelo menor preço,
+                o <b>{BUSCAAI}</b> entende o que você realmente precisa, filtra opções que não fazem sentido
+                e explica em linguagem simples por que cada produto vale a pena.
               </div>
               <div class="how-grid">{steps_html}</div>
               <div class="how-credits">
@@ -462,11 +463,93 @@ def effective_seller_pct(group: Any) -> float:
     return 0.0
 
 
+_RELAX_FIELD_PT: dict[str, str] = {
+    "brand": "marca preferida",
+    "brands": "marca preferida",
+    "condition": "estado do produto",
+    "model": "modelo específico",
+    "features": "detalhes secundários",
+    "use_cases": "uso sugerido",
+}
+
+
 def _translate_condition(raw_cond: str | None) -> str | None:
     if not raw_cond:
         return None
     cleaned = raw_cond.strip()
     return CONDITION_PT_LABELS.get(cleaned.casefold(), cleaned)
+
+
+def _humanize_reason(raw_reason: str) -> str | None:
+    """Reescreve justificativas técnicas do motor em frases naturais de compra."""
+    text = raw_reason.strip()
+    low = text.casefold()
+    if not text:
+        return None
+    if "ofertas distintas preservadas" in low or "melhor oferta selecionada:" in low:
+        return None
+    if low.startswith("atende aos critérios técnicos verificados:"):
+        raw_items = [item.strip().rstrip(".") for item in text.split(":", 1)[1].split(",")]
+        clean_items: list[str] = []
+        for item in raw_items:
+            ilow = item.casefold()
+            if ilow.startswith("categoria:") or ilow in {"condição funcional", "orçamento"}:
+                continue
+            if ilow.startswith("condição:"):
+                cond_val = item.split(":", 1)[1].strip()
+                clean_items.append(f"Estado {(_translate_condition(cond_val) or cond_val).lower()}")
+            else:
+                clean_items.append(item)
+        if clean_items:
+            return f"Atende ao que você pediu: {', '.join(clean_items)}."
+        return "Atende ao tipo de produto e ao limite de valor que você pediu."
+    if low.startswith("condição verificada:"):
+        raw_cond = text.split(":", 1)[1].strip().rstrip(".")
+        base_cond = raw_cond.split("(")[0].strip()
+        cond_pt = _translate_condition(base_cond) or base_cond
+        if cond_pt.casefold() == "novo":
+            return "Produto anunciado como novo."
+        return f"Estado anunciado: {cond_pt.lower()}."
+    if low.startswith("vendedor com boa reputação"):
+        pct_match = re.search(r"(\d+(?:[.,]\d+)?)\s*%", text)
+        if pct_match:
+            pct_pt = pct_match.group(1).replace(".", ",")
+            return f"Vendedor bem avaliado ({pct_pt}% de avaliações positivas)."
+        return "Vendedor com histórico positivo de avaliações."
+    if "custo total verificado de r$" in low:
+        return "Bom equilíbrio entre preço e qualidade para o seu perfil."
+    if "preço do item de r$" in low:
+        return "Bom valor pelo produto (frete a consultar no anúncio)."
+    return text
+
+
+def _humanize_warning(raw_warn: str) -> str:
+    """Converte avisos técnicos do validador em dicas simples para o comprador."""
+    text = raw_warn.strip()
+    low = text.casefold()
+    if "frete não informado" in low:
+        return "Valor do frete a confirmar diretamente no anúncio."
+    if "cobertura parcial de evidências" in low:
+        return "Alguns detalhes não constam na ficha — vale conferir na página do vendedor."
+    if "contradição" in low:
+        return "Há diferença entre o título e a ficha do anúncio; confira os detalhes antes de comprar."
+    if low.startswith("não foi possível confirmar "):
+        missing_item = text[len("Não foi possível confirmar ") :].rstrip(".")
+        return f"Vale confirmar no anúncio: {missing_item}."
+    if low == "reputação do vendedor não informada.":
+        return "Avaliação do vendedor não informada no anúncio."
+    if low == "condição do produto não informada.":
+        return "Estado do produto (novo/usado) a confirmar no anúncio."
+    return text
+
+
+def _humanize_tradeoff(raw_trade: str) -> str:
+    text = raw_trade.strip()
+    low = text.casefold()
+    if low.startswith("preferências não atendidas:"):
+        rest = text.split(":", 1)[1].strip()
+        return f"Ponto de atenção: não traz {rest}"
+    return text
 
 
 def _build_xray_drawer(group: Any, score_pct: int) -> str:
@@ -477,14 +560,15 @@ def _build_xray_drawer(group: Any, score_pct: int) -> str:
             continue
         label = CRITERION_PT_LABELS.get(crit.name, crit.name)
         sub_pct = int(round(float(crit.normalized_score) * 100))
-        weight_pct = int(round(float(crit.effective_weight) * 100))
         active_rows.append(
             f'<div class="crit-mini-row">'
-            f"<span>{_text(label)} <small>({weight_pct}% do peso)</small></span>"
+            f"<span>{_text(label)}</span>"
             f"<b>{sub_pct}/100</b></div>"
         )
     for trade in (group.explanation.tradeoffs or [])[:2]:
-        active_rows.append(f'<div class="crit-mini-row"><span>⚖ {_text(trade)}</span><span></span></div>')
+        active_rows.append(
+            f'<div class="crit-mini-row"><span>⚖ {_text(_humanize_tradeoff(trade))}</span><span></span></div>'
+        )
 
     if not active_rows:
         return ""
@@ -549,9 +633,9 @@ def ranked_group_row(group: Any, index: int = 0) -> str:
     score_pct = max(0, min(100, int(round(float(group.score_breakdown.final_score) * 100))))
     strict = getattr(group, "approval_state", "") == "strictly_approved"
     badge_html = (
-        '<span class="badge-inline">✔ Verificado</span>'
+        '<span class="badge-inline">✔ Atende ao pedido</span>'
         if strict
-        else '<span class="badge-inline partial">Dados parciais</span>'
+        else '<span class="badge-inline partial">Confira detalhes</span>'
     )
 
     meta_parts: list[str] = [badge_html]
@@ -578,18 +662,24 @@ def ranked_group_row(group: Any, index: int = 0) -> str:
 
     exp = group.explanation
     hl_lines: list[str] = []
-    for reason in (exp.reasons or []):
-        if "custo total verificado" in reason.casefold() and len(exp.reasons) > 1:
+    raw_reasons = list(exp.reasons or [])
+    for reason in raw_reasons:
+        if "custo total verificado" in reason.casefold() and len(raw_reasons) > 1:
             continue
-        hl_lines.append(f'<div class="hl-item"><span class="hl-ok">✔</span>{_text(reason)}</div>')
+        friendly = _humanize_reason(reason)
+        if friendly:
+            hl_lines.append(f'<div class="hl-item"><span class="hl-ok">✔</span>{_text(friendly)}</div>')
         if len(hl_lines) >= 2:
             break
-    if not hl_lines and exp.reasons:
-        hl_lines.append(f'<div class="hl-item"><span class="hl-ok">✔</span>{_text(exp.reasons[0])}</div>')
+    if not hl_lines and raw_reasons:
+        fallback_reason = _humanize_reason(raw_reasons[0])
+        if fallback_reason:
+            hl_lines.append(f'<div class="hl-item"><span class="hl-ok">✔</span>{_text(fallback_reason)}</div>')
 
     important_warns = [*(exp.warnings or []), *(exp.missing_data or [])]
     if important_warns:
-        hl_lines.append(f'<div class="hl-item"><span class="hl-warn">!</span>{_text(important_warns[0])}</div>')
+        friendly_warn = _humanize_warning(important_warns[0])
+        hl_lines.append(f'<div class="hl-item"><span class="hl-warn">!</span>{_text(friendly_warn)}</div>')
     highlights_html = f'<div class="prod-highlights">{"".join(hl_lines)}</div>' if hl_lines else ""
 
     safe_link = _safe_http_url(rep.item_web_url) if rep is not None else None
@@ -679,11 +769,14 @@ def results_panel(
 
     banner_html = ""
     if relaxations:
-        fields = ", ".join(str(getattr(r, "field", "")) for r in relaxations if getattr(r, "field", ""))
-        if fields:
+        raw_fields = [str(getattr(r, "field", "")).strip() for r in relaxations if getattr(r, "field", "")]
+        pt_fields = list(
+            dict.fromkeys(_RELAX_FIELD_PT.get(f.casefold(), f) for f in raw_fields if f)
+        )
+        if pt_fields:
             banner_html = (
-                f'<div class="res-banner">↺ Algumas preferências flexíveis ({_text(fields)}) '
-                "foram suavizadas para ampliar as opções; seus requisitos obrigatórios foram mantidos.</div>"
+                f'<div class="res-banner">↺ Para mostrar mais boas opções, flexibilizamos '
+                f"{_text(', '.join(pt_fields))}, mantendo tudo o que era essencial no seu pedido.</div>"
             )
 
     if page_groups:
@@ -694,7 +787,7 @@ def results_panel(
             "Ajuste ou limpe o filtro ao lado.</div>"
         )
     else:
-        body = '<div class="res-empty">Nenhum produto elegível encontrado para essa busca.</div>'
+        body = '<div class="res-empty">Nenhuma opção disponível para essa combinação no momento.</div>'
     return _h(f'{header_html}{banner_html}<div class="prod-list">{body}</div>')
 
 
@@ -715,15 +808,16 @@ def search_summary_box(
     cat = getattr(search_resp, "detected_category", None)
     rate_info = getattr(search_resp, "exchange_rate_info", None)
 
+    rejected = getattr(search_resp, "rejected_count", 0)
     rows = [
         ("Pedido:", last_user_query),
         ("Categoria:", cat.capitalize() if isinstance(cat, str) else None),
         ("Prioridade:", profile_label),
-        ("Teto:", format_money(applied_budget_brl, "BRL") if applied_budget_brl is not None else None),
+        ("Limite:", format_money(applied_budget_brl, "BRL") if applied_budget_brl is not None else None),
         (
-            "Filtrados:",
-            f"{search_resp.rejected_count} fora dos critérios"
-            if getattr(search_resp, "rejected_count", 0)
+            "Deixados de fora:",
+            f"{rejected} anúncio" + ("s" if rejected > 1 else "") + " fora do pedido"
+            if rejected
             else None,
         ),
     ]
@@ -736,8 +830,8 @@ def search_summary_box(
     foot = ""
     if rate_info is not None and getattr(rate_info, "rate", None) is not None:
         foot = (
-            f'<div class="crit-foot">Câmbio estimado: US&#36; 1 = {_text(format_money(rate_info.rate, "BRL"))} '
-            "(valores em R&#36; são estimativas sem tributos de importação).</div>"
+            f'<div class="crit-foot">Valores em R&#36; convertidos para referência '
+            f"(US&#36; 1 = {_text(format_money(rate_info.rate, 'BRL'))}, sem taxas de importação).</div>"
         )
 
     return _h(

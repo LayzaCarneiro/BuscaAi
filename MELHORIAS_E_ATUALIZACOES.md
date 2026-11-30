@@ -102,7 +102,8 @@ Liberada a busca inteligente para **qualquer categoria de produto** na eBay Brow
   - Palco central com logo **`BuscaAI`**, subtítulos **`Guia de Compras Inteligente`** e **`Sistema Semântico de Recomendação`**, os 4 pilares (`🔍 Busque`, `📖 Compare`, `⭐ Recomende`, `📊 Economize`), **barra de busca direta na própria Home** e faixa retrô **`NOVO!`** sem poluição visual.
   - Coluna direita **`Por que usar o BuscaAI?`** com destaques objetivos em estilo Web 1.0.
 - **Nova página `Como Funciona` (`?page=como_funciona`):** explica de forma clara e visual as 5 etapas do Sistema Semântico de Recomendação e apresenta a ficha acadêmica do Trabalho de Extensão 3.
-- **Expansão do Modo Demo e normalização de acentos:** adicionados itens demonstrativos realistas para `Livros`, `Esportes`, `Moda` e `Games` em `demo_provider.py` + normalização Unicode (`NFKD`) para consultas acentuadas em PT-BR (`tênis`, `câmera`, `relógio`, etc.).
+- **Expansão do Modo Demo e normalização de acentos:** adicionados itens demonstrativos realistas para `Livros`, `Esportes`, `Moda` e `Games` em `demo_provider.py`, múltiplas faixas acessíveis no fallback de busca aberta e normalização Unicode (`NFKD`) para consultas acentuadas em PT-BR (`tênis`, `câmera`, `relógio`, etc.).
+- **Linguagem simples e sem jargão técnico para o usuário final:** reescritas todas as mensagens de ausência/bloqueio de resultados (`agent_gateway.py`), justificativas e alertas dos cards (`components.py`), página `Como Funciona` e controles de sessão (`app.py`), eliminando termos internos de engenharia (*"candidato(s)"*, *"relaxamento automático"*, IDs de oferta, *"cobertura de evidências"*).
 - **Otimização do preview social (`README.md`):** abertura do `README.md` ajustada com título, subtítulo e slogan oficiais para alimentar o preview automático de compartilhamento no Streamlit Community Cloud.
 
 

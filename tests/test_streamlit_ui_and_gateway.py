@@ -139,7 +139,7 @@ def test_demo_gateway_clarification_results_rejection_and_zero_stdout(capsys: py
     assert "ebay.com" not in summary.casefold()
     assert "demo-nb-" not in summary.casefold()
 
-    # 3. Restrição rígida impossível -> rejeição preservada (nunca relaxa hard constraint)
+    # 3. Restrição rígida impossível -> rejeição preservada com mensagem humana sem jargão técnico
     rejected = ask_agent(
         "notebook 32GB RAM até R$ 1.500",
         budget_brl=Decimal("1500"),
@@ -148,6 +148,14 @@ def test_demo_gateway_clarification_results_rejection_and_zero_stdout(capsys: py
     assert rejected.kind == "no_results"
     assert rejected.payload is not None
     assert rejected.payload.status == "all_rejected"
+    assert rejected.text is not None
+    assert "R$ 1.500,00" in rejected.text
+    assert "candidato(s)" not in rejected.text.casefold()
+    assert "relaxados automaticamente" not in rejected.text.casefold()
+
+    # 3b. Busca aberta econômica no Modo Demo retorna opções compatíveis
+    affordable = ask_agent("mouse sem fio até R$ 200", environ=env)
+    assert affordable.kind == "results"
 
     # 4. Compatibilidade retroativa com lista de strings e zero saída em stdout
     legacy = ask_agent(["fone bluetooth com ANC até R$ 2.000"], environ=env)
@@ -216,6 +224,9 @@ def test_ui_components_render_ranked_groups_and_escape_untrusted_html() -> None:
     assert "&lt;script&gt;" in panel_html
     assert "javascript:alert" not in panel_html
     assert "Notebook &lt;b&gt;XSS&lt;/b&gt;" in panel_html
+    assert "ofertas distintas preservadas" not in panel_html.casefold()
+    assert "melhor oferta selecionada:" not in panel_html.casefold()
+    assert "% do peso" not in panel_html.casefold()
 
     summary_html = c.search_summary_box(sr, applied_budget_brl=Decimal("4500"), last_user_query="notebook 16gb")
     assert "Resumo da Busca" in summary_html

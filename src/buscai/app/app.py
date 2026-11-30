@@ -182,9 +182,9 @@ def render_mode_switcher() -> None:
     status = inspect_gateway_status(mode_override=ss.mode_override)
     is_demo = status.effective_mode == "demo"
     exp_title = (
-        "⚙ Motor atual: Modo Demo (0 consumo de cota)"
+        "⚙ Catálogo de demonstração ativo"
         if is_demo
-        else "⚙ Motor atual: Catálogo ao vivo (API Real)"
+        else "⚙ Catálogo ao vivo conectado"
     )
 
     with st.container(key="painel_modo"):
@@ -195,12 +195,12 @@ def render_mode_switcher() -> None:
                 live_code: GatewayMode = status.preferred_live_mode
                 mode_choices: list[GatewayMode] = ["demo", live_code]
                 labels = {
-                    "demo": "Modo Demo / Mock (não consome cota da API)",
-                    live_code: "Catálogo ao vivo (Gemini + eBay em tempo real)",
+                    "demo": "Catálogo de demonstração (rápido e sem gastar limite diário)",
+                    live_code: "Catálogo ao vivo (ofertas reais atualizadas na hora)",
                 }
                 curr: GatewayMode = "demo" if status.effective_mode == "demo" else live_code
                 chosen = st.selectbox(
-                    "Modo de operação desta sessão",
+                    "Fonte das ofertas nesta aba",
                     options=mode_choices,
                     index=mode_choices.index(curr),
                     format_func=lambda m: labels[m],
@@ -211,17 +211,17 @@ def render_mode_switcher() -> None:
                     st.rerun()
             elif status.default_mode == "demo" and status.live_credentials_ready and status.passcode_configured:
                 md(
-                    '<div class="mode-note">O link público está em <b>Modo Demo</b> para preservar a cota '
-                    "diária da API. Apresentadores podem ativar o catálogo real apenas nesta aba:</div>"
+                    '<div class="mode-note">Você está navegando no <b>Catálogo de Demonstração</b>. '
+                    "Se estiver apresentando o projeto, insira a senha da equipe para consultar ofertas reais ao vivo:</div>"
                 )
                 with st.form("form_admin_unlock", clear_on_submit=True):
                     u_col1, u_col2 = st.columns([3, 1.3], vertical_alignment="bottom", gap="small")
                     pwd = u_col1.text_input(
-                        "Senha de apresentador",
+                        "Senha da equipe",
                         type="password",
-                        placeholder="Informe BUSCAAI_ADMIN_PASSCODE",
+                        placeholder="Digite a senha de apresentação",
                     )
-                    unlock = u_col2.form_submit_button("Ativar API Real", use_container_width=True)
+                    unlock = u_col2.form_submit_button("Ativar ao vivo", use_container_width=True)
                 if unlock:
                     if verify_admin_passcode(pwd):
                         ss.admin_unlocked = True
@@ -234,9 +234,8 @@ def render_mode_switcher() -> None:
                     md(f'<div class="form-error">{ss.admin_error}</div>')
             else:
                 md(
-                    '<div class="mode-note">Executando em <b>Modo Demo</b> (catálogo demonstrativo offline, '
-                    "zero consumo de cota). Para ligar a API Real globalmente, defina "
-                    '<code>BUSCAAI_UI_MODE="direct"</code> e as chaves nos Secrets do servidor.</div>'
+                    '<div class="mode-note">Você está navegando no <b>Catálogo de Demonstração</b> com produtos de exemplo '
+                    "para explorar e testar livremente todas as funções do BuscaAI.</div>"
                 )
 
 
@@ -287,7 +286,7 @@ def render_assistant() -> None:
     busy = bool(ss.awaiting_agent)
 
     with st.container(key="janela_assistente"):
-        md(c.window_header("Assistente Semântico de Compras", c.SLOGAN))
+        md(c.window_header("Assistente de Compras", c.SLOGAN))
         md(c.chat_log(ss.messages, typing=busy))
 
         with st.form("form_busca", clear_on_submit=True):
@@ -372,10 +371,15 @@ def process_pending() -> None:
         ss.filter_error = None
         ss.result_page = 1
         total_p = reply.payload.search_results.total_products if reply.payload.search_results else 0
+        found_msg = (
+            "Pronto! Encontrei 1 boa opção que combina com o que você pediu."
+            if total_p == 1
+            else f"Pronto! Separei {total_p} boas opções que combinam com o que você pediu."
+        )
         ss.messages.append(
             {
                 "role": "agent",
-                "text": f"Pronto! Selecionei {total_p} opção(ões) verificada(s) para o seu pedido.",
+                "text": found_msg,
             }
         )
         navigate_to("resultados")
