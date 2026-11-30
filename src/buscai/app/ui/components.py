@@ -14,7 +14,6 @@ APP_TITLE_FULL = "BuscaAI - Guia de Compras Inteligente"
 APP_SUBTITLE_MAIN = "Guia de Compras Inteligente"
 APP_SUBTITLE_SYSTEM = "Sistema Semântico de Recomendação"
 SLOGAN = "Busca inteligente. Escolhas melhores."
-EXTENSION_PROJECT = "Trabalho de Extensão 3"
 TEAM_COPYRIGHT = "© Layza, Erley, Gustavo, Jonas e Waldeney - All rights reserved"
 
 CART_SVG = (
@@ -254,7 +253,6 @@ def footer() -> str:
     return _h(
         '<div class="footer-block"><div class="bleed footbar">'
         f"<span><b>{BUSCAAI}</b> — {SLOGAN}</span>"
-        f"{sep}<span>{EXTENSION_PROJECT}</span>"
         f"{sep}<span>{_text(TEAM_COPYRIGHT)}</span>"
         "</div></div>"
     )
@@ -368,7 +366,7 @@ def how_it_works_page() -> str:
               <div class="how-grid">{steps_html}</div>
               <div class="how-credits">
                 <div>
-                  <div class="how-credits-title">{EXTENSION_PROJECT} — {APP_TITLE_FULL}</div>
+                  <div class="how-credits-title">{APP_TITLE_FULL}</div>
                   <div class="how-credits-sub"><i>"{SLOGAN}"</i> · {_text(TEAM_COPYRIGHT)}</div>
                 </div>
                 <a class="btn-sm" href="{SEARCH_HREF}" target="_self">🔍 Testar o BuscaAI agora</a>

@@ -314,9 +314,9 @@ def test_brand_identity_elements_and_all_home_categories_in_demo_mode() -> None:
     assert "Sistema Semântico de Recomendação" in home_html
     assert "Por que usar o BuscaAI?" in home_html
     assert "NOVO!" in home_html
-    assert "Trabalho de Extensão 3" in footer_html
+    assert "Trabalho de Extensão" not in footer_html
+    assert "Trabalho de Extensão" not in how_html
     assert "Layza, Erley, Gustavo, Jonas e Waldeney - All rights reserved" in footer_html
-    assert "Trabalho de Extensão 3" in how_html
 
     expected_categories = {
         "Informática",
