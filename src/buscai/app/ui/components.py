@@ -166,7 +166,8 @@ def _icon_for_category(category_name: str | None) -> str:
 
 
 def _h(markup: str) -> str:
-    return "".join(line.strip() for line in markup.splitlines())
+    collapsed = " ".join(line.strip() for line in markup.splitlines() if line.strip())
+    return re.sub(r">\s+<", "><", collapsed)
 
 
 def _text(value: str) -> str:
