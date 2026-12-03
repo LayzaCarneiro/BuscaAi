@@ -441,53 +441,78 @@ li[role="option"][aria-selected="true"],
   display: inline-block;
 }
 
-/* ---------- Tela: Como Funciona ---------- */
+/* ---------- Tela: Como Funciona (Visual em 4 cards ilustrados) ---------- */
 .how-wrap {
-  max-width: 920px;
+  max-width: 980px;
   margin: 18px auto 14px;
 }
 .how-body {
-  padding: 16px 20px 20px;
+  padding: 18px 18px 18px;
 }
-.how-intro {
-  font-size: 14px;
-  line-height: 1.55;
-  color: #222;
-  background: #FFF;
-  border: 1px solid #C8C6B8;
-  padding: 12px 14px;
-  margin-bottom: 14px;
+.how-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
 }
-.how-grid {
+.how-card {
+  background: #FFFFFF;
+  border: 1px solid #9A988B;
+  box-shadow: 2px 2px 0 #D2D0C2;
+  padding: 12px 10px 14px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-}
-.how-step {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-  background: #FFFFFF;
-  border: 1px solid #C8C6B8;
-  padding: 11px 14px;
-}
-.how-ico {
-  font-size: 22px;
-  width: 32px;
+  align-items: center;
   text-align: center;
-  flex: none;
+  gap: 6px;
+}
+.how-badge {
+  background: var(--navy);
+  color: #FFF;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  letter-spacing: 0.4px;
+}
+.how-art {
+  height: 80px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 2px 0;
 }
 .how-step-title {
   font-weight: 700;
   font-size: 14px;
   color: var(--navy);
-  margin-bottom: 3px;
 }
 .how-step-desc {
-  font-size: 13px;
+  font-size: 12.5px;
   color: #333;
-  line-height: 1.45;
+  line-height: 1.38;
 }
+.how-vs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 14px;
+}
+.vs-box {
+  padding: 9px 12px;
+  font-size: 12.5px;
+  border: 1px solid;
+}
+.vs-old {
+  background: #FAF2F2;
+  border-color: #D2A8A8;
+  color: #5A1A1A;
+}
+.vs-old b { color: var(--warn); }
+.vs-new {
+  background: #EEF7EE;
+  border-color: #9DC49D;
+  color: #153B15;
+}
+.vs-new b { color: var(--ok); }
 .how-credits {
   margin-top: 16px;
   background: var(--note);
@@ -880,6 +905,8 @@ details.retro-details > summary:hover { text-decoration: underline; }
 
 @media (max-width: 900px) {
   .home-grid { grid-template-columns: 1fr; }
+  .how-cards-grid { grid-template-columns: 1fr 1fr; }
+  .how-vs { grid-template-columns: 1fr; }
   .prod { grid-template-columns: 1fr; }
   .prod-price { align-items: flex-start; text-align: left; }
   .score-wrap { text-align: left; }

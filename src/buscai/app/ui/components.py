@@ -107,37 +107,69 @@ WHY_USE_ITEMS: tuple[str, ...] = (
     "Escolhas seguras e sem pegadinhas",
 )
 
-PIPELINE_STEPS: tuple[tuple[str, str, str], ...] = (
-    (
-        "1. Conte o que você precisa do seu jeito",
-        "Escreva como falaria com um vendedor de confiança: qual produto procura, para que vai usar, "
-        "se prefere alguma marca e até quanto pretende gastar.",
-        "🔍",
-    ),
-    (
-        "2. Busca inteligente pelo sentido do pedido",
-        "Em vez de procurar só palavras repetidas, o BuscaAI entende a sua necessidade real e encontra "
-        "bons produtos mesmo quando o anúncio usa nomes diferentes.",
-        "🧭",
-    ),
-    (
-        "3. Sem anúncios repetidos nem pegadinhas",
-        "Juntamos ofertas iguais do mesmo modelo em um só lugar e deixamos de fora capas/acessórios avulsos, "
-        "produtos com defeito ou opções acima do seu limite de preço.",
-        "🛡️",
-    ),
-    (
-        "4. Comparação justa de preço, estado e vendedor",
-        "Levamos em conta o valor com frete, se o item é novo ou usado, a reputação de quem vende e o quanto "
-        "ele resolve o seu objetivo, gerando uma nota simples de 0 a 100.",
-        "⚖️",
-    ),
-    (
-        "5. Explicação clara para você decidir rápido",
-        "Cada recomendação mostra de forma direta os pontos positivos e o que vale conferir antes da compra, "
-        "sem letras miúdas.",
-        "⭐",
-    ),
+HOW_SVG_CHAT = (
+    '<svg viewBox="0 0 104 76" width="104" height="76" shape-rendering="crispEdges" aria-hidden="true">'
+    '<rect x="10" y="10" width="58" height="42" fill="#DFE3FF" stroke="#00008B" stroke-width="2"/>'
+    '<rect x="14" y="14" width="50" height="30" fill="#FFFFFF" stroke="#7A7A6E" stroke-width="1"/>'
+    '<rect x="18" y="20" width="32" height="4" fill="#0000B8"/>'
+    '<rect x="18" y="28" width="24" height="4" fill="#4466FF"/>'
+    '<rect x="45" y="27" width="3" height="6" fill="#D42020"/>'
+    '<rect x="30" y="52" width="18" height="6" fill="#9A988B" stroke="#00008B" stroke-width="1.5"/>'
+    '<rect x="22" y="58" width="34" height="4" fill="#00008B"/>'
+    '<rect x="52" y="8" width="44" height="26" fill="#FBF9D4" stroke="#00008B" stroke-width="2"/>'
+    '<polygon points="58,34 66,34 56,42" fill="#FBF9D4" stroke="#00008B" stroke-width="1.5"/>'
+    '<text x="74" y="25" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="10" font-weight="bold" fill="#00008B">R&#36; 4k</text>'
+    "</svg>"
+)
+
+HOW_SVG_FILTER = (
+    '<svg viewBox="0 0 104 76" width="104" height="76" shape-rendering="crispEdges" aria-hidden="true">'
+    '<rect x="10" y="10" width="54" height="16" fill="#EAF7EA" stroke="#166E16" stroke-width="2"/>'
+    '<rect x="15" y="16" width="28" height="4" fill="#166E16"/>'
+    '<text x="55" y="22" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="11" font-weight="bold" fill="#166E16">✔</text>'
+    '<rect x="10" y="31" width="54" height="15" fill="#FBEAEA" stroke="#A81818" stroke-width="1.5"/>'
+    '<rect x="15" y="37" width="26" height="3" fill="#A81818"/>'
+    '<text x="55" y="42" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="10" font-weight="bold" fill="#A81818">✕</text>'
+    '<rect x="10" y="50" width="54" height="16" fill="#EAF7EA" stroke="#166E16" stroke-width="2"/>'
+    '<rect x="15" y="56" width="32" height="4" fill="#166E16"/>'
+    '<text x="55" y="62" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="11" font-weight="bold" fill="#166E16">✔</text>'
+    '<circle cx="75" cy="34" r="15" fill="#DFE3FF" fill-opacity="0.8" stroke="#00008B" stroke-width="3"/>'
+    '<line x1="85" y1="45" x2="96" y2="58" stroke="#00008B" stroke-width="4"/>'
+    "</svg>"
+)
+
+HOW_SVG_RANK = (
+    '<svg viewBox="0 0 104 76" width="104" height="76" shape-rendering="crispEdges" aria-hidden="true">'
+    '<rect x="12" y="38" width="24" height="28" fill="#DFE3FF" stroke="#00008B" stroke-width="2"/>'
+    '<text x="24" y="55" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="11" font-weight="bold" fill="#00008B">#2</text>'
+    '<rect x="39" y="22" width="26" height="44" fill="#F5C400" stroke="#00008B" stroke-width="2"/>'
+    '<text x="52" y="45" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="12" font-weight="bold" fill="#00008B">#1</text>'
+    '<text x="52" y="17" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="13" fill="#D49000">★</text>'
+    '<rect x="68" y="46" width="24" height="20" fill="#F6F4EA" stroke="#00008B" stroke-width="2"/>'
+    '<text x="80" y="60" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="11" font-weight="bold" fill="#333">#3</text>'
+    '<line x1="6" y1="66" x2="98" y2="66" stroke="#00008B" stroke-width="2"/>'
+    "</svg>"
+)
+
+HOW_SVG_DECIDE = (
+    '<svg viewBox="0 0 104 76" width="104" height="76" shape-rendering="crispEdges" aria-hidden="true">'
+    '<rect x="10" y="12" width="56" height="50" fill="#FFFFFF" stroke="#00008B" stroke-width="2"/>'
+    '<rect x="16" y="19" width="30" height="5" fill="#0000B8"/>'
+    '<rect x="16" y="29" width="42" height="4" fill="#166E16"/>'
+    '<rect x="16" y="37" width="36" height="4" fill="#166E16"/>'
+    '<rect x="16" y="47" width="26" height="9" fill="#0000A0"/>'
+    '<circle cx="76" cy="26" r="14" fill="#FBF9D4" stroke="#00008B" stroke-width="2"/>'
+    '<text x="76" y="31" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="14" font-weight="bold" fill="#00008B">?</text>'
+    '<circle cx="80" cy="52" r="13" fill="#EAF7EA" stroke="#166E16" stroke-width="2"/>'
+    '<text x="80" y="57" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="13" font-weight="bold" fill="#166E16">✔</text>'
+    "</svg>"
+)
+
+PIPELINE_STEPS: tuple[tuple[str, str, str, str], ...] = (
+    ("PASSO 1", "Peça do seu jeito", "Diga o produto, o uso e até quanto quer gastar.", HOW_SVG_CHAT),
+    ("PASSO 2", "Filtro sem pegadinha", "Cortamos repetidos, defeitos e o que passa do limite.", HOW_SVG_FILTER),
+    ("PASSO 3", "Nota de 0 a 100", "Comparamos preço c/ frete, estado e vendedor.", HOW_SVG_RANK),
+    ("PASSO 4", "Decida rápido", "Veja prós, alertas sinceros e tire dúvidas da ficha.", HOW_SVG_DECIDE),
 )
 
 CURRENCY_SYMBOLS = {"BRL": "R$", "USD": "US$", "EUR": "€"}
@@ -341,16 +373,19 @@ def home_body() -> str:
     )
 
 
-# ---------- Tela: Como Funciona (Arquitetura + Créditos de Extensão 3) ----------
+# ---------- Tela: Como Funciona (Visual, curta e ilustrada) ----------
 def how_it_works_page() -> str:
-    steps_html = "".join(
-        f'<div class="how-step">'
-        f'<div class="how-ico">{icon}</div>'
-        f'<div><div class="how-step-title">{_text(title)}</div>'
-        f'<div class="how-step-desc">{_text(desc)}</div></div>'
-        f"</div>"
-        for title, desc, icon in PIPELINE_STEPS
-    )
+    cards: list[str] = []
+    for badge, title, desc, svg_art in PIPELINE_STEPS:
+        cards.append(
+            f'<div class="how-card">'
+            f'<div class="how-badge">{_text(badge)}</div>'
+            f'<div class="how-art">{svg_art}</div>'
+            f'<div class="how-step-title">{_text(title)}</div>'
+            f'<div class="how-step-desc">{_text(desc)}</div>'
+            f"</div>"
+        )
+    steps_html = "".join(cards)
     return _h(
         f"""
         <div class="bw how-wrap">
@@ -360,18 +395,21 @@ def how_it_works_page() -> str:
               <span class="win-meta">{SLOGAN}</span>
             </div>
             <div class="how-body">
-              <div class="how-intro">
-                Diferente de buscadores comuns que só comparam palavras soltas ou listam qualquer item pelo menor preço,
-                o <b>{BUSCAAI}</b> entende o que você realmente precisa, filtra opções que não fazem sentido
-                e explica em linguagem simples por que cada produto vale a pena.
+              <div class="how-cards-grid">{steps_html}</div>
+              <div class="how-vs">
+                <div class="vs-box vs-old">
+                  <b>✕ Busca comum:</b> 30 abas abertas · anúncios repetidos · siglas confusas
+                </div>
+                <div class="vs-box vs-new">
+                  <b>✔ Com {BUSCAAI}:</b> 1 frase simples · ofertas agrupadas · recomendação sincera
+                </div>
               </div>
-              <div class="how-grid">{steps_html}</div>
               <div class="how-credits">
                 <div>
                   <div class="how-credits-title">{APP_TITLE_FULL}</div>
                   <div class="how-credits-sub"><i>"{SLOGAN}"</i> · {_text(TEAM_COPYRIGHT)}</div>
                 </div>
-                <a class="btn-sm" href="{SEARCH_HREF}" target="_self">🔍 Testar o BuscaAI agora</a>
+                <a class="btn-sm" href="{SEARCH_HREF}" target="_self">🔍 Testar agora</a>
               </div>
             </div>
           </div>
