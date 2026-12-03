@@ -396,14 +396,37 @@ def how_it_works_page() -> str:
             </div>
             <div class="how-body">
               <div class="how-cards-grid">{steps_html}</div>
-              <div class="how-vs">
-                <div class="vs-box vs-old">
-                  <b>✕ Busca comum:</b> 30 abas abertas · anúncios repetidos · siglas confusas
-                </div>
-                <div class="vs-box vs-new">
-                  <b>✔ Com {BUSCAAI}:</b> 1 frase simples · ofertas agrupadas · recomendação sincera
-                </div>
-              </div>
+              <table class="sxs-how-table">
+                <thead>
+                  <tr>
+                    <th class="sxs-crit-col">O que muda</th>
+                    <th class="sxs-old-head">✕ Busca Comum</th>
+                    <th class="sxs-new-head">✔ Com o {BUSCAAI}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="sxs-crit-cell">Como pedir</td>
+                    <td class="sxs-old-cell">Siglas técnicas e dezenas de filtros</td>
+                    <td class="sxs-new-cell"><b>1 frase simples</b>, como você fala</td>
+                  </tr>
+                  <tr>
+                    <td class="sxs-crit-cell">Resultados</td>
+                    <td class="sxs-old-cell">30 abas abertas e itens repetidos</td>
+                    <td class="sxs-new-cell"><b>Ofertas iguais unidas</b> em 1 card</td>
+                  </tr>
+                  <tr>
+                    <td class="sxs-crit-cell">Pegadinhas</td>
+                    <td class="sxs-old-cell">Capas soltas e itens "no estado"</td>
+                    <td class="sxs-new-cell"><b>Filtra defeitos</b> e o que passa do teto</td>
+                  </tr>
+                  <tr>
+                    <td class="sxs-crit-cell">Decisão</td>
+                    <td class="sxs-old-cell">Só joga pelo menor preço</td>
+                    <td class="sxs-new-cell"><b>Nota 0–100</b>, prós, alertas e tira-dúvidas</td>
+                  </tr>
+                </tbody>
+              </table>
               <div class="how-credits">
                 <div>
                   <div class="how-credits-title">{APP_TITLE_FULL}</div>
@@ -1163,8 +1186,236 @@ def rag_answer_box(
     )
 
 
+def _extract_sxs_spec_map(group: Any, rep: Any) -> dict[str, str]:
+    """Normaliza atributos técnicos principais para alinhamento linha a linha no SxS."""
+    facts = _extract_verified_facts(group, rep)
+    raw_aspects = getattr(rep, "aspects", None) if rep is not None else None
+    asp: dict[str, str] = {}
+    if isinstance(raw_aspects, dict):
+        for k, vals in raw_aspects.items():
+            if isinstance(vals, (list, tuple)) and vals:
+                asp[str(k).strip().casefold()] = ", ".join(str(v) for v in vals if str(v).strip())
+
+    def _pick(*keys: str) -> str | None:
+        for key in keys:
+            if key in asp and asp[key]:
+                return asp[key]
+        return None
+
+    spec_rows: dict[str, str] = {}
+    proc = _pick("processor", "cpu", "processor type")
+    if proc:
+        spec_rows["Processador"] = proc
+
+    ram = _pick("ram size", "ram", "memory") or (f"{facts['ram_gb']} GB" if facts["ram_gb"] else None)
+    if ram:
+        spec_rows["Memória RAM"] = ram
+
+    storage = _pick("ssd capacity", "storage capacity", "hard drive capacity") or facts["ssd_label"] or facts["storage_label"]
+    if storage:
+        spec_rows["Armazenamento"] = str(storage)
+
+    gpu = _pick("gpu", "graphics processing type") or facts["gpu_label"]
+    if gpu:
+        spec_rows["Vídeo / GPU"] = str(gpu)
+
+    screen = _pick("screen size", "display size", "maximum resolution", "display type")
+    if screen:
+        spec_rows["Tela"] = screen
+
+    bat = _pick("battery")
+    if bat:
+        spec_rows["Bateria"] = bat
+
+    ports = _pick("ports", "connectivity", "features")
+    if ports:
+        spec_rows["Conexões / Recursos"] = ports
+
+    warr = _pick("manufacturer warranty", "warranty")
+    if warr:
+        spec_rows["Garantia"] = warr
+
+    return spec_rows
+
+
+def sxs_product_comparison(group_a: Any, group_b: Any) -> str:
+    """Matriz visual Side-by-Side (SxS) destacando vencedores e diferenças entre dois produtos."""
+    offers_a = list(getattr(group_a, "offers", None) or [])
+    offers_b = list(getattr(group_b, "offers", None) or [])
+    rep_a = offers_a[0] if offers_a else None
+    rep_b = offers_b[0] if offers_b else None
+
+    title_a = _short_product_name(str(getattr(group_a, "canonical_title", "Opção A")), 50)
+    title_b = _short_product_name(str(getattr(group_b, "canonical_title", "Opção B")), 50)
+    url_a = _safe_http_url(getattr(rep_a, "item_web_url", None)) if rep_a else None
+    url_b = _safe_http_url(getattr(rep_b, "item_web_url", None)) if rep_b else None
+
+    price_a = effective_group_price_brl(group_a)
+    price_b = effective_group_price_brl(group_b)
+    score_a = max(0, min(100, int(round(float(group_a.score_breakdown.final_score) * 100))))
+    score_b = max(0, min(100, int(round(float(group_b.score_breakdown.final_score) * 100))))
+
+    badges_a: list[str] = []
+    badges_b: list[str] = []
+    if score_a > score_b:
+        badges_a.append('<span class="sxs-pill win">🏆 Melhor nota</span>')
+    elif score_b > score_a:
+        badges_b.append('<span class="sxs-pill win">🏆 Melhor nota</span>')
+    if price_a is not None and price_b is not None:
+        if price_a < price_b:
+            badges_a.append('<span class="sxs-pill save">💰 Mais barato</span>')
+        elif price_b < price_a:
+            badges_b.append('<span class="sxs-pill save">💰 Mais barato</span>')
+
+    head_a_link = f'<a href="{url_a}" target="_blank" rel="noopener noreferrer">{_text(title_a)} ↗</a>' if url_a else _text(title_a)
+    head_b_link = f'<a href="{url_b}" target="_blank" rel="noopener noreferrer">{_text(title_b)} ↗</a>' if url_b else _text(title_b)
+
+    # 1. Linha de Preço com cálculo exato da economia
+    price_a_txt = _text(format_money(price_a, "BRL")) if price_a is not None else "—"
+    price_b_txt = _text(format_money(price_b, "BRL")) if price_b is not None else "—"
+    p_cls_a = p_cls_b = ""
+    if price_a is not None and price_b is not None and price_a != price_b:
+        diff = abs(price_a - price_b)
+        diff_badge = f' <span class="sxs-delta">(-{_text(format_money(diff, "BRL"))})</span>'
+        if price_a < price_b:
+            p_cls_a = " sxs-win"
+            price_a_txt = f"<b>{price_a_txt}</b>{diff_badge}"
+        else:
+            p_cls_b = " sxs-win"
+            price_b_txt = f"<b>{price_b_txt}</b>{diff_badge}"
+
+    # 2. Linha de Nota com barra visual lado a lado
+    s_cls_a = " sxs-win" if score_a > score_b else ""
+    s_cls_b = " sxs-win" if score_b > score_a else ""
+    score_cell_a = (
+        f'<div class="sxs-score-line"><b>{score_a}/100</b>'
+        + (f' <span class="sxs-delta">(+{score_a - score_b} pts)</span>' if score_a > score_b else "")
+        + f'</div><div class="score-bar"><div class="score-fill" style="width:{score_a}%"></div></div>'
+    )
+    score_cell_b = (
+        f'<div class="sxs-score-line"><b>{score_b}/100</b>'
+        + (f' <span class="sxs-delta">(+{score_b - score_a} pts)</span>' if score_b > score_a else "")
+        + f'</div><div class="score-bar"><div class="score-fill" style="width:{score_b}%"></div></div>'
+    )
+
+    # 3. Frete e prazo
+    def _ship_info(rep: Any) -> tuple[str, bool]:
+        sh = getattr(rep, "shipping", None) if rep else None
+        if sh and getattr(sh, "known", False):
+            free = bool(getattr(sh, "free_shipping", False))
+            base = "Frete grátis" if free else (
+                f"Frete {format_money(sh.cost, sh.currency or 'USD')}" if getattr(sh, "cost", None) is not None else "A consultar"
+            )
+            days = getattr(sh, "estimated_max_days", None)
+            if days:
+                base += f" · até {days} dias"
+            return base, free
+        return "A confirmar no anúncio", False
+
+    ship_a_txt, free_a = _ship_info(rep_a)
+    ship_b_txt, free_b = _ship_info(rep_b)
+    sh_cls_a = " sxs-win" if free_a and not free_b else ""
+    sh_cls_b = " sxs-win" if free_b and not free_a else ""
+
+    # 4. Estado e Vendedor
+    cond_a = _translate_condition(getattr(rep_a, "condition", None)) or "—"
+    cond_b = _translate_condition(getattr(rep_b, "condition", None)) or "—"
+    cond_diff_cls = " sxs-diff-row" if cond_a != cond_b else ""
+
+    pct_a = effective_seller_pct(group_a)
+    pct_b = effective_seller_pct(group_b)
+    sel_a = f"{pct_a:.1f}% de aprovação".replace(".", ",") if pct_a > 0 else "Não informado"
+    sel_b = f"{pct_b:.1f}% de aprovação".replace(".", ",") if pct_b > 0 else "Não informado"
+    sel_cls_a = " sxs-win" if pct_a > pct_b and pct_a > 0 else ""
+    sel_cls_b = " sxs-win" if pct_b > pct_a and pct_b > 0 else ""
+
+    # 5. Linhas de especificações alinhadas (destacando onde há diferença!)
+    specs_a = _extract_sxs_spec_map(group_a, rep_a)
+    specs_b = _extract_sxs_spec_map(group_b, rep_b)
+    all_spec_keys = list(dict.fromkeys([*specs_a.keys(), *specs_b.keys()]))
+    spec_trs: list[str] = []
+    for key in all_spec_keys:
+        val_a = specs_a.get(key, "—")
+        val_b = specs_b.get(key, "—")
+        is_diff = val_a.casefold() != val_b.casefold()
+        row_cls = ' class="sxs-diff-row"' if is_diff else ""
+        diff_dot = ' <span class="sxs-diff-tag">≠</span>' if is_diff else ""
+        spec_trs.append(
+            f"<tr{row_cls}>"
+            f'<td class="sxs-crit-cell">{_text(key)}{diff_dot}</td>'
+            f"<td>{_text(val_a)}</td>"
+            f"<td>{_text(val_b)}</td>"
+            f"</tr>"
+        )
+
+    # 6. Veredito direto de 1 linha
+    if score_a >= score_b and (price_a is None or price_b is None or price_a <= price_b):
+        verdict = f"<b>{_text(title_a)}</b> vence tanto na nota geral quanto no custo."
+    elif score_b > score_a and (price_a is None or price_b is None or price_b <= price_a):
+        verdict = f"<b>{_text(title_b)}</b> vence tanto na nota geral quanto no custo."
+    else:
+        top_t = title_a if score_a >= score_b else title_b
+        cheap_t = title_a if (price_a or Decimal("999999")) < (price_b or Decimal("999999")) else title_b
+        verdict = f"Escolha <b>{_text(top_t)}</b> pelo conjunto mais completo, ou <b>{_text(cheap_t)}</b> para gastar menos."
+
+    return _h(
+        f"""
+        <div class="sxs-wrap">
+          <div class="sxs-title-bar">
+            <b>⚖ Comparação Lado a Lado (SxS)</b>
+            <span class="sxs-legend"><span class="sxs-win-dot">■</span> Vantagem direta · <span class="sxs-diff-tag">≠</span> Diferença na ficha</span>
+          </div>
+          <table class="sxs-table">
+            <thead>
+              <tr>
+                <th class="sxs-crit-col">Critério</th>
+                <th class="sxs-prod-col">
+                  <div class="sxs-prod-head">{head_a_link}</div>
+                  <div class="sxs-badges">{"".join(badges_a)}</div>
+                </th>
+                <th class="sxs-prod-col">
+                  <div class="sxs-prod-head">{head_b_link}</div>
+                  <div class="sxs-badges">{"".join(badges_b)}</div>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="sxs-crit-cell">Preço estimado</td>
+                <td class="sxs-price-cell{p_cls_a}">{price_a_txt}</td>
+                <td class="sxs-price-cell{p_cls_b}">{price_b_txt}</td>
+              </tr>
+              <tr>
+                <td class="sxs-crit-cell">Nota BuscaAI</td>
+                <td class="{s_cls_a.strip()}">{score_cell_a}</td>
+                <td class="{s_cls_b.strip()}">{score_cell_b}</td>
+              </tr>
+              <tr>
+                <td class="sxs-crit-cell">Frete e prazo</td>
+                <td class="{sh_cls_a.strip()}">{_text(ship_a_txt)}</td>
+                <td class="{sh_cls_b.strip()}">{_text(ship_b_txt)}</td>
+              </tr>
+              <tr class="{cond_diff_cls.strip()}">
+                <td class="sxs-crit-cell">Estado</td>
+                <td>{_text(cond_a)}</td>
+                <td>{_text(cond_b)}</td>
+              </tr>
+              <tr>
+                <td class="sxs-crit-cell">Vendedor</td>
+                <td class="{sel_cls_a.strip()}">{_text(sel_a)}</td>
+                <td class="{sel_cls_b.strip()}">{_text(sel_b)}</td>
+              </tr>
+              {"".join(spec_trs)}
+            </tbody>
+          </table>
+          <div class="sxs-verdict">🎯 {verdict}</div>
+        </div>
+        """
+    )
+
+
 def comparison_answer_box(comparison_text: str) -> str:
-    """Caixa limpa para exibir a comparação lado a lado de dois produtos."""
+    """Caixa limpa para avisos ou texto simples de comparação."""
     return _h(
         f"""
         <div class="rag-answer">

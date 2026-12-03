@@ -215,4 +215,6 @@ def test_streamlit_apptest_results_rag_and_comparison_panel(monkeypatch: pytest.
     at.run()
     assert not at.exception
     rendered_after_cmp = "\n".join(m.value for m in at.markdown)
-    assert "Comparação Lado a Lado" in rendered_after_cmp
+    assert "Comparação Lado a Lado (SxS)" in rendered_after_cmp
+    assert 'class="sxs-table"' in rendered_after_cmp
+    assert "sxs-win" in rendered_after_cmp

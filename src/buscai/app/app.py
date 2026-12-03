@@ -25,7 +25,6 @@ from buscai.app.service.agent_gateway import (  # noqa: E402
     GatewayMode,
     ask_agent,
     ask_product_rag_gateway,
-    compare_products_gateway,
     inspect_gateway_status,
     verify_admin_passcode,
 )
@@ -693,12 +692,18 @@ def render_product_advisor_tools(visible_groups: list[Any]) -> None:
 
             if cmp_sent:
                 if idx_a == idx_b:
-                    ss.cmp_result = "Selecione dois produtos diferentes para comparar lado a lado."
+                    ss.cmp_result = {"error": "Selecione dois produtos diferentes para comparar lado a lado."}
                 else:
-                    ss.cmp_result = compare_products_gateway(visible_groups[idx_a], visible_groups[idx_b])
+                    ss.cmp_result = {"idx_a": idx_a, "idx_b": idx_b}
 
-            if ss.cmp_result:
-                md(c.comparison_answer_box(ss.cmp_result))
+            if isinstance(ss.cmp_result, dict):
+                if "error" in ss.cmp_result:
+                    md(c.comparison_answer_box(str(ss.cmp_result["error"])))
+                else:
+                    ia = int(ss.cmp_result.get("idx_a", 0))
+                    ib = int(ss.cmp_result.get("idx_b", 1))
+                    if 0 <= ia < len(visible_groups) and 0 <= ib < len(visible_groups) and ia != ib:
+                        md(c.sxs_product_comparison(visible_groups[ia], visible_groups[ib]))
 
 
 def render_results() -> None:
