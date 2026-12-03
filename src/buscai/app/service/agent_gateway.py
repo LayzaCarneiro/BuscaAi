@@ -31,6 +31,14 @@ from typing import Any, Literal
 import httpx
 from dotenv import load_dotenv
 
+from buscai.advisor import (
+    ProductQAResult,
+    answer_product_question,
+    compare_product_groups,
+    generate_grounded_ranking_summary,
+    resolve_product_reference,
+    route_turn_with_function_calling,
+)
 from buscai.api.chat import build_chat_response, sanitize_conversation_history
 from buscai.api.errors import map_orchestration_error
 from buscai.api.schemas import ChatHistoryMessage, ChatRequest, ChatResponse
@@ -61,7 +69,7 @@ from buscai.validation.pipeline import ValidationPipeline
 from userintent.llm import IntentExtractor
 
 GatewayMode = Literal["api", "direct", "demo"]
-ReplyKind = Literal["clarification", "results", "no_results", "error"]
+ReplyKind = Literal["clarification", "results", "no_results", "tool_answer", "error"]
 
 VALID_UI_MODES = frozenset({"auto", "api", "direct", "demo"})
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -76,6 +84,8 @@ class AgentReply:
     payload: ChatResponse | None = None
     mode: GatewayMode = "demo"
     mode_label: str = "Modo Demo"
+    tool_used: str | None = None
+    ai_summary: str | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +136,7 @@ class _DirectRuntimeCache:
         self._lock = threading.Lock()
         self._orchestrator: SearchOrchestrator | None = None
         self._converter: CurrencyConverter | None = None
+        self._search_backend: EbayLiveBackend | None = None
         self._closables: list[Any] = []
         self._fingerprint: tuple[object, ...] | None = None
 
@@ -178,9 +189,15 @@ class _DirectRuntimeCache:
             )
             self._orchestrator = SearchOrchestrator(deps)
             self._converter = converter
+            self._search_backend = ebay_backend
             self._closables = [ebay_backend, oauth_client]
             self._fingerprint = fp
             return self._orchestrator, self._converter
+
+    def get_live_backend(self, settings: Settings) -> EbayLiveBackend:
+        self.get_or_create(settings)
+        assert self._search_backend is not None
+        return self._search_backend
 
     def close_unlocked(self) -> None:
         for resource in self._closables:
@@ -191,6 +208,7 @@ class _DirectRuntimeCache:
         self._closables.clear()
         self._orchestrator = None
         self._converter = None
+        self._search_backend = None
         self._fingerprint = None
 
 
@@ -544,6 +562,47 @@ def _run_orchestrator_turn(
     return _chat_response_to_reply(chat_resp, mode=mode, mode_label=mode_label)
 
 
+def ask_product_rag_gateway(
+    question: str,
+    group_or_offer: Any,
+    *,
+    mode_override: GatewayMode | None = None,
+    environ: Mapping[str, str] | None = None,
+    genai_client: Any | None = None,
+) -> ProductQAResult:
+    """Executa o Tira-Dúvidas Técnico RAG sobre um produto (com enriquecimento getItem sob demanda no modo real)."""
+    env = _load_effective_environ(environ)
+    settings = load_settings(environ=env)
+    mode, _ = resolve_gateway_mode(settings, mode_override=mode_override, environ=env)
+
+    enriched = None
+    gemini_key: str | None = None
+    if mode == "direct" and settings.is_gemini_configured:
+        gemini_key = settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else None
+        offers = getattr(group_or_offer, "offers", None) or [group_or_offer]
+        rep = offers[0] if offers else None
+        if rep is not None and not getattr(rep, "details_loaded", False) and settings.is_ebay_configured:
+            item_id = getattr(rep, "item_id", None)
+            if isinstance(item_id, str) and item_id.strip():
+                with suppress(Exception):
+                    live_backend = _DIRECT_RUNTIME.get_live_backend(settings)
+                    enriched = live_backend.get_item_details(item_id)
+
+    return answer_product_question(
+        question,
+        group_or_offer,
+        enriched_candidate=enriched,
+        gemini_api_key=gemini_key,
+        gemini_model=settings.gemini_model,
+        genai_client=genai_client,
+    )
+
+
+def compare_products_gateway(group_a: Any, group_b: Any) -> str:
+    """Compara dois produtos recomendados lado a lado."""
+    return compare_product_groups(group_a, group_b)
+
+
 def ask_agent(
     message_or_history: str | Sequence[str],
     *,
@@ -551,11 +610,13 @@ def ask_agent(
     budget_brl: Decimal | None = None,
     profile_id: str | None = None,
     limit: int = 12,
+    active_products: Sequence[Any] | None = None,
     mode_override: GatewayMode | None = None,
     environ: Mapping[str, str] | None = None,
     http_client: httpx.Client | None = None,
+    genai_client: Any | None = None,
 ) -> AgentReply:
-    """Executa um turno conversacional de busca semântica para a interface Streamlit."""
+    """Executa um turno do Agente Orquestrador (Function Calling: buscar, comparar ou FAQ RAG)."""
     env = _load_effective_environ(environ)
     try:
         settings = load_settings(environ=env)
@@ -577,10 +638,92 @@ def ask_agent(
             mode_label=mode_label,
         )
 
+    # Roteamento inteligente do Agente (Function Calling nativo no modo real + determinístico no Demo)
+    active_list = list(active_products or ())
+    gemini_key = (
+        settings.gemini_api_key.get_secret_value()
+        if mode == "direct" and settings.is_gemini_configured and settings.gemini_api_key
+        else None
+    )
+    decision = route_turn_with_function_calling(
+        message,
+        active_list,
+        gemini_api_key=gemini_key,
+        gemini_model=settings.gemini_model,
+        genai_client=genai_client,
+    )
+
+    if decision.action == "clarify" and not validated_history and not active_list:
+        return AgentReply(
+            kind="clarification",
+            text=decision.clarification_text or "Que tipo de produto você procura e até quanto pretende gastar?",
+            mode=mode,
+            mode_label=mode_label,
+            tool_used="clarify",
+        )
+
+    if decision.action == "comparar_produtos" and active_list:
+        if len(active_list) == 1:
+            only_title = getattr(active_list[0], "canonical_title", "o produto atual")
+            return AgentReply(
+                kind="tool_answer",
+                text=(
+                    f"Só há 1 produto recomendado na lista atual ({only_title}), "
+                    "então ainda não há um segundo item diferente para comparar lado a lado."
+                ),
+                mode=mode,
+                mode_label=mode_label,
+                tool_used="comparar_produtos",
+            )
+        grp_a = resolve_product_reference(decision.ref_a, active_list) or active_list[0]
+        grp_b = resolve_product_reference(decision.ref_b, active_list) or active_list[1]
+        same_id = (
+            grp_a is grp_b
+            or getattr(grp_a, "product_group_id", object()) == getattr(grp_b, "product_group_id", object())
+        )
+        if same_id:
+            dup_title = getattr(grp_a, "canonical_title", "este produto")
+            return AgentReply(
+                kind="tool_answer",
+                text=(
+                    f"Você selecionou o mesmo produto nas duas opções ({dup_title}). "
+                    "Escolha dois itens diferentes da lista (ex.: #1 e #2) para ver as diferenças lado a lado!"
+                ),
+                mode=mode,
+                mode_label=mode_label,
+                tool_used="comparar_produtos",
+            )
+        cmp_text = compare_product_groups(grp_a, grp_b)
+        return AgentReply(
+            kind="tool_answer",
+            text=cmp_text,
+            mode=mode,
+            mode_label=mode_label,
+            tool_used="comparar_produtos",
+        )
+
+    if decision.action == "consultar_ficha_produto" and active_list:
+        target_grp = resolve_product_reference(decision.ref_a, active_list) or active_list[0]
+        qa_res = ask_product_rag_gateway(
+            decision.question or message,
+            target_grp,
+            mode_override=mode_override,
+            environ=env,
+            genai_client=genai_client,
+        )
+        return AgentReply(
+            kind="tool_answer",
+            text=qa_res.answer,
+            mode=mode,
+            mode_label=mode_label,
+            tool_used="consultar_ficha_produto",
+        )
+
+    effective_msg = (decision.search_query or message).strip()[:500]
     safe_limit = min(max(1, limit), settings.search_max_limit)
     try:
         chat_request = ChatRequest(
-            message=message[:500],
+            message=effective_msg,
             conversation_history=validated_history[-settings.chat_max_history_messages :],
             budget_brl=budget_brl,
             profile_id=profile_id,
@@ -613,13 +756,35 @@ def ask_agent(
             )
         try:
             orchestrator, converter = _DIRECT_RUNTIME.get_or_create(settings)
-            return _run_orchestrator_turn(
+            base_reply = _run_orchestrator_turn(
                 orchestrator,
                 converter,
                 chat_request,
                 mode="direct",
                 mode_label=mode_label,
             )
+            if (
+                base_reply.kind == "results"
+                and base_reply.payload is not None
+                and base_reply.payload.search_results is not None
+            ):
+                llm_note = generate_grounded_ranking_summary(
+                    effective_msg,
+                    base_reply.payload.search_results.products,
+                    gemini_api_key=gemini_key,
+                    gemini_model=settings.gemini_model,
+                    genai_client=genai_client,
+                )
+                return AgentReply(
+                    kind=base_reply.kind,
+                    text=base_reply.text,
+                    payload=base_reply.payload,
+                    mode=base_reply.mode,
+                    mode_label=base_reply.mode_label,
+                    tool_used="buscar_catalogo",
+                    ai_summary=llm_note,
+                )
+            return base_reply
         except Exception as exc:
             logging.getLogger("buscai.ui").warning("direct_gateway_error: %s", type(exc).__name__)
             return AgentReply(
@@ -633,10 +798,31 @@ def ask_agent(
         usd_brl_rate=settings.usd_brl_rate,
         rate_updated_at=settings.usd_brl_rate_updated_at,
     )
-    return _run_orchestrator_turn(
+    demo_reply = _run_orchestrator_turn(
         demo_orchestrator,
         demo_converter,
         chat_request,
         mode="demo",
         mode_label=mode_label,
+    )
+    ai_note: str | None = None
+    if (
+        genai_client is not None
+        and demo_reply.kind == "results"
+        and demo_reply.payload is not None
+        and demo_reply.payload.search_results is not None
+    ):
+        ai_note = generate_grounded_ranking_summary(
+            effective_msg,
+            demo_reply.payload.search_results.products,
+            genai_client=genai_client,
+        )
+    return AgentReply(
+        kind=demo_reply.kind,
+        text=demo_reply.text,
+        payload=demo_reply.payload,
+        mode=demo_reply.mode,
+        mode_label=demo_reply.mode_label,
+        tool_used="clarify" if demo_reply.kind == "clarification" else "buscar_catalogo",
+        ai_summary=ai_note,
     )

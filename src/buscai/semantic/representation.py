@@ -384,7 +384,7 @@ def build_semantic_query_text(query_text: str, *, intent: object | None = None) 
             for val in vals:
                 _append_unique(val)
         _append_unique(getattr(intent, "category", None))
-        for field_name in ("required_features", "preferred_features", "use_cases"):
+        for field_name in ("required_features", "preferred_features", "use_cases", "profile_context"):
             vals = getattr(intent, field_name, ()) or ()
             for val in vals:
                 _append_unique(val)

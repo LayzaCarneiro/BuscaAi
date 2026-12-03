@@ -20,20 +20,23 @@ Em vez de depender apenas de correspondência literal por palavras-chave ou orde
 - **Validação por evidências e relaxamento (`src/buscai/validation/`):** distinção rígida entre *hard constraints* e *soft preferences*, detecção de contradições entre título e `aspects`, enriquecimento seletivo e relaxamento controlado apenas de preferências flexíveis.
 - **Reranking multicritério e explicabilidade (`src/buscai/ranking/`):** ordenação em dois níveis (grupos de produtos e ofertas individuais), fator de confiança por cobertura de evidências e justificativas em PT-BR ancoradas apenas em fatos observados.
 - **Orquestração stateless (`src/buscai/orchestration/`):** grafo `StateGraph` (LangGraph) compilado com `checkpointer=None` e `store=None`, bloqueando variáveis de tracing externo (`LANGSMITH_TRACING`, `LANGCHAIN_TRACING_V2`, etc.) em runtime.
+- **Agente Orquestrador com Function Calling e RAG Técnico Anti-Alucinação (`src/buscai/advisor/`):** roteamento conversacional com *Tool Use* (`buscar_catalogo`, `comparar_produtos` e `consultar_ficha_produto`), **Tira-Dúvidas Técnico por produto (RAG)** alimentado apenas pela ficha oficial (`localizedAspects` + descrição via `getItem`) com trava pré-LLM contra alucinação de especificações ausentes, e **Explicador LLM** ancorado nos scores objetivos.
+- **Interface Web 1.0 Anos 2000 (`src/buscai/app/`):** portal retrô em Streamlit com busca direta na Home, assistente conversacional, ordenação instantânea, guia rápido contra fadiga de decisão, comparador lado a lado e alternância segura entre Catálogo de Demonstração (0 consumo de cota) e API Real.
 - **API HTTP B2B FastAPI (`src/buscai/api/`):** endpoints `GET /v1/health`, `POST /v1/search` e `POST /v1/chat`, autenticação `X-API-Key` em tempo constante (`secrets.compare_digest`), rate limiter por cliente em memória (identificado via `HMAC-SHA256`), limite global de tamanho de corpo HTTP (`413`), cabeçalhos defensivos (`nosniff`, `DENY`, `no-referrer`, `no-store`) e logs JSON sanitizados por allowlist.
 
 ```mermaid
 flowchart TD
-    A["Entrada HTTP (POST /v1/search ou /v1/chat)"] --> B["prepare_intent_and_plan (Gemini + QueryBuilder)"]
-    B -->|"Esclarecimento ou plano inválido"| F["finalize"]
-    B -->|"Plano válido"| C["search_products (eBay Browse API)"]
-    C -->|"0 candidatos ou erro"| F
-    C -->|"Candidatos obtidos"| D["process_semantics (E5 + Dedup em Memória)"]
-    D -->|"Sem candidatos"| F
-    D -->|"Grupos e ofertas"| E["validate_candidates (Evidências + getItem + Relaxamento)"]
-    E -->|"Todos rejeitados ou erro"| F
-    E -->|"Candidatos elegíveis"| G["rank_candidates (Reranking Nível 1/2 + Explicabilidade)"]
-    G --> F
+    U["Usuário no Streamlit / API (Texto Livre em PT-BR)"] --> A["1. Agente Orquestrador & NLU (Gemini Function Calling + Structured Outputs)"]
+    A -->|"Consulta vaga"| U
+    A -->|"Tool: comparar_produtos / consultar_ficha_produto"| R["RAG Técnico do Item (Ficha Oficial s/ Alucinação) & Comparador"]
+    R --> U
+    A -->|"Extrai Filtros Rígidos"| F[("Filtros Matemáticos: Preço, Categoria, Condição")]
+    A -->|"Extrai Intenção"| E["2. Modelo de Embeddings (multilingual-e5-small / FastEmbed)"]
+    F --> H["3. Busca Híbrida em Tempo Real (eBay Browse API + Vetores L2 em Memória + Dedup)"]
+    E --> H
+    H -->|"Candidatos validados por evidência"| M["4. Motor de Re-ranking Multicritério (Preço, Frete, Vendedor e Match)"]
+    M -->|"Top Produtos + Fatores Objetivos"| X["5. Explicador Transparente (Parecer Ancorado + Trade-offs Honestos)"]
+    X -->|"Resultado Final + Justificativa"| U
 ```
 
 ---

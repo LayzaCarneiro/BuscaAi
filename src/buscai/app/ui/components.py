@@ -107,37 +107,69 @@ WHY_USE_ITEMS: tuple[str, ...] = (
     "Escolhas seguras e sem pegadinhas",
 )
 
-PIPELINE_STEPS: tuple[tuple[str, str, str], ...] = (
-    (
-        "1. Conte o que você precisa do seu jeito",
-        "Escreva como falaria com um vendedor de confiança: qual produto procura, para que vai usar, "
-        "se prefere alguma marca e até quanto pretende gastar.",
-        "🔍",
-    ),
-    (
-        "2. Busca inteligente pelo sentido do pedido",
-        "Em vez de procurar só palavras repetidas, o BuscaAI entende a sua necessidade real e encontra "
-        "bons produtos mesmo quando o anúncio usa nomes diferentes.",
-        "🧭",
-    ),
-    (
-        "3. Sem anúncios repetidos nem pegadinhas",
-        "Juntamos ofertas iguais do mesmo modelo em um só lugar e deixamos de fora capas/acessórios avulsos, "
-        "produtos com defeito ou opções acima do seu limite de preço.",
-        "🛡️",
-    ),
-    (
-        "4. Comparação justa de preço, estado e vendedor",
-        "Levamos em conta o valor com frete, se o item é novo ou usado, a reputação de quem vende e o quanto "
-        "ele resolve o seu objetivo, gerando uma nota simples de 0 a 100.",
-        "⚖️",
-    ),
-    (
-        "5. Explicação clara para você decidir rápido",
-        "Cada recomendação mostra de forma direta os pontos positivos e o que vale conferir antes da compra, "
-        "sem letras miúdas.",
-        "⭐",
-    ),
+HOW_SVG_CHAT = (
+    '<svg viewBox="0 0 104 76" width="104" height="76" shape-rendering="crispEdges" aria-hidden="true">'
+    '<rect x="10" y="10" width="58" height="42" fill="#DFE3FF" stroke="#00008B" stroke-width="2"/>'
+    '<rect x="14" y="14" width="50" height="30" fill="#FFFFFF" stroke="#7A7A6E" stroke-width="1"/>'
+    '<rect x="18" y="20" width="32" height="4" fill="#0000B8"/>'
+    '<rect x="18" y="28" width="24" height="4" fill="#4466FF"/>'
+    '<rect x="45" y="27" width="3" height="6" fill="#D42020"/>'
+    '<rect x="30" y="52" width="18" height="6" fill="#9A988B" stroke="#00008B" stroke-width="1.5"/>'
+    '<rect x="22" y="58" width="34" height="4" fill="#00008B"/>'
+    '<rect x="52" y="8" width="44" height="26" fill="#FBF9D4" stroke="#00008B" stroke-width="2"/>'
+    '<polygon points="58,34 66,34 56,42" fill="#FBF9D4" stroke="#00008B" stroke-width="1.5"/>'
+    '<text x="74" y="25" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="10" font-weight="bold" fill="#00008B">R&#36; 4k</text>'
+    "</svg>"
+)
+
+HOW_SVG_FILTER = (
+    '<svg viewBox="0 0 104 76" width="104" height="76" shape-rendering="crispEdges" aria-hidden="true">'
+    '<rect x="10" y="10" width="54" height="16" fill="#EAF7EA" stroke="#166E16" stroke-width="2"/>'
+    '<rect x="15" y="16" width="28" height="4" fill="#166E16"/>'
+    '<text x="55" y="22" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="11" font-weight="bold" fill="#166E16">✔</text>'
+    '<rect x="10" y="31" width="54" height="15" fill="#FBEAEA" stroke="#A81818" stroke-width="1.5"/>'
+    '<rect x="15" y="37" width="26" height="3" fill="#A81818"/>'
+    '<text x="55" y="42" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="10" font-weight="bold" fill="#A81818">✕</text>'
+    '<rect x="10" y="50" width="54" height="16" fill="#EAF7EA" stroke="#166E16" stroke-width="2"/>'
+    '<rect x="15" y="56" width="32" height="4" fill="#166E16"/>'
+    '<text x="55" y="62" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="11" font-weight="bold" fill="#166E16">✔</text>'
+    '<circle cx="75" cy="34" r="15" fill="#DFE3FF" fill-opacity="0.8" stroke="#00008B" stroke-width="3"/>'
+    '<line x1="85" y1="45" x2="96" y2="58" stroke="#00008B" stroke-width="4"/>'
+    "</svg>"
+)
+
+HOW_SVG_RANK = (
+    '<svg viewBox="0 0 104 76" width="104" height="76" shape-rendering="crispEdges" aria-hidden="true">'
+    '<rect x="12" y="38" width="24" height="28" fill="#DFE3FF" stroke="#00008B" stroke-width="2"/>'
+    '<text x="24" y="55" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="11" font-weight="bold" fill="#00008B">#2</text>'
+    '<rect x="39" y="22" width="26" height="44" fill="#F5C400" stroke="#00008B" stroke-width="2"/>'
+    '<text x="52" y="45" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="12" font-weight="bold" fill="#00008B">#1</text>'
+    '<text x="52" y="17" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="13" fill="#D49000">★</text>'
+    '<rect x="68" y="46" width="24" height="20" fill="#F6F4EA" stroke="#00008B" stroke-width="2"/>'
+    '<text x="80" y="60" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="11" font-weight="bold" fill="#333">#3</text>'
+    '<line x1="6" y1="66" x2="98" y2="66" stroke="#00008B" stroke-width="2"/>'
+    "</svg>"
+)
+
+HOW_SVG_DECIDE = (
+    '<svg viewBox="0 0 104 76" width="104" height="76" shape-rendering="crispEdges" aria-hidden="true">'
+    '<rect x="10" y="12" width="56" height="50" fill="#FFFFFF" stroke="#00008B" stroke-width="2"/>'
+    '<rect x="16" y="19" width="30" height="5" fill="#0000B8"/>'
+    '<rect x="16" y="29" width="42" height="4" fill="#166E16"/>'
+    '<rect x="16" y="37" width="36" height="4" fill="#166E16"/>'
+    '<rect x="16" y="47" width="26" height="9" fill="#0000A0"/>'
+    '<circle cx="76" cy="26" r="14" fill="#FBF9D4" stroke="#00008B" stroke-width="2"/>'
+    '<text x="76" y="31" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="14" font-weight="bold" fill="#00008B">?</text>'
+    '<circle cx="80" cy="52" r="13" fill="#EAF7EA" stroke="#166E16" stroke-width="2"/>'
+    '<text x="80" y="57" text-anchor="middle" font-family="Tahoma,sans-serif" font-size="13" font-weight="bold" fill="#166E16">✔</text>'
+    "</svg>"
+)
+
+PIPELINE_STEPS: tuple[tuple[str, str, str, str], ...] = (
+    ("PASSO 1", "Peça do seu jeito", "Diga o produto, o uso e até quanto quer gastar.", HOW_SVG_CHAT),
+    ("PASSO 2", "Filtro sem pegadinha", "Cortamos repetidos, defeitos e o que passa do limite.", HOW_SVG_FILTER),
+    ("PASSO 3", "Nota de 0 a 100", "Comparamos preço c/ frete, estado e vendedor.", HOW_SVG_RANK),
+    ("PASSO 4", "Decida rápido", "Veja prós, alertas sinceros e tire dúvidas da ficha.", HOW_SVG_DECIDE),
 )
 
 CURRENCY_SYMBOLS = {"BRL": "R$", "USD": "US$", "EUR": "€"}
@@ -214,12 +246,15 @@ def title_bar(mode_label: str | None = None) -> str:
 
 
 def site_header(active_page: str = "home", *, has_results: bool = False) -> str:
-    del has_results  # mantido na assinatura por compatibilidade; aba Recomendações fica sempre acessível
+    del has_results
     nav_items = [
         _link("Home", HOME_HREF, active=(active_page == "home")),
         _link("Como Funciona", HOW_HREF, active=(active_page == "como_funciona")),
-        _link("Buscar", SEARCH_HREF, active=(active_page == "busca")),
-        _link("Recomendações", RESULTS_HREF, active=(active_page == "resultados")),
+        _link(
+            "Buscar &amp; Recomendações",
+            RESULTS_HREF if active_page == "resultados" else SEARCH_HREF,
+            active=(active_page in {"busca", "resultados"}),
+        ),
     ]
 
     return _h(
@@ -341,16 +376,19 @@ def home_body() -> str:
     )
 
 
-# ---------- Tela: Como Funciona (Arquitetura + Créditos de Extensão 3) ----------
+# ---------- Tela: Como Funciona (Visual, curta e ilustrada) ----------
 def how_it_works_page() -> str:
-    steps_html = "".join(
-        f'<div class="how-step">'
-        f'<div class="how-ico">{icon}</div>'
-        f'<div><div class="how-step-title">{_text(title)}</div>'
-        f'<div class="how-step-desc">{_text(desc)}</div></div>'
-        f"</div>"
-        for title, desc, icon in PIPELINE_STEPS
-    )
+    cards: list[str] = []
+    for badge, title, desc, svg_art in PIPELINE_STEPS:
+        cards.append(
+            f'<div class="how-card">'
+            f'<div class="how-badge">{_text(badge)}</div>'
+            f'<div class="how-art">{svg_art}</div>'
+            f'<div class="how-step-title">{_text(title)}</div>'
+            f'<div class="how-step-desc">{_text(desc)}</div>'
+            f"</div>"
+        )
+    steps_html = "".join(cards)
     return _h(
         f"""
         <div class="bw how-wrap">
@@ -360,18 +398,44 @@ def how_it_works_page() -> str:
               <span class="win-meta">{SLOGAN}</span>
             </div>
             <div class="how-body">
-              <div class="how-intro">
-                Diferente de buscadores comuns que só comparam palavras soltas ou listam qualquer item pelo menor preço,
-                o <b>{BUSCAAI}</b> entende o que você realmente precisa, filtra opções que não fazem sentido
-                e explica em linguagem simples por que cada produto vale a pena.
-              </div>
-              <div class="how-grid">{steps_html}</div>
+              <div class="how-cards-grid">{steps_html}</div>
+              <table class="sxs-how-table">
+                <thead>
+                  <tr>
+                    <th class="sxs-crit-col">O que muda</th>
+                    <th class="sxs-old-head">✕ Busca Comum</th>
+                    <th class="sxs-new-head">✔ Com o {BUSCAAI}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="sxs-crit-cell">Como pedir</td>
+                    <td class="sxs-old-cell">Siglas técnicas e dezenas de filtros</td>
+                    <td class="sxs-new-cell"><b>1 frase simples</b>, como você fala</td>
+                  </tr>
+                  <tr>
+                    <td class="sxs-crit-cell">Resultados</td>
+                    <td class="sxs-old-cell">30 abas abertas e itens repetidos</td>
+                    <td class="sxs-new-cell"><b>Ofertas iguais unidas</b> em 1 card</td>
+                  </tr>
+                  <tr>
+                    <td class="sxs-crit-cell">Pegadinhas</td>
+                    <td class="sxs-old-cell">Capas soltas e itens "no estado"</td>
+                    <td class="sxs-new-cell"><b>Filtra defeitos</b> e o que passa do teto</td>
+                  </tr>
+                  <tr>
+                    <td class="sxs-crit-cell">Decisão</td>
+                    <td class="sxs-old-cell">Só joga pelo menor preço</td>
+                    <td class="sxs-new-cell"><b>Nota 0–100</b>, prós, alertas e tira-dúvidas</td>
+                  </tr>
+                </tbody>
+              </table>
               <div class="how-credits">
                 <div>
                   <div class="how-credits-title">{APP_TITLE_FULL}</div>
                   <div class="how-credits-sub"><i>"{SLOGAN}"</i> · {_text(TEAM_COPYRIGHT)}</div>
                 </div>
-                <a class="btn-sm" href="{SEARCH_HREF}" target="_self">🔍 Testar o BuscaAI agora</a>
+                <a class="btn-sm" href="{SEARCH_HREF}" target="_self">🔍 Testar agora</a>
               </div>
             </div>
           </div>
@@ -696,10 +760,12 @@ def _build_honest_tradeoff(
     return None
 
 
-def _build_decision_guide_banner(all_groups: list[Any]) -> str:
+def _build_decision_guide_banner(all_groups: list[Any], *, ai_summary: str | None = None) -> str:
     """Faixa enxuta no topo dos resultados para eliminar fadiga de decisão em segundos."""
     if not all_groups:
         return ""
+    if ai_summary and ai_summary.strip():
+        return f'<div class="decision-guide">💡 <b>Parecer do Assistente:</b> {_text(ai_summary.strip())}</div>'
     top = all_groups[0]
     top_name = _short_product_name(str(getattr(top, "canonical_title", "Opção #1")))
     top_price = effective_group_price_brl(top)
@@ -800,6 +866,34 @@ def _build_offers_drawer(offers: list[Any]) -> str:
     return (
         f'<details class="retro-details">'
         f"<summary>▸ Comparar as {len(offers)} ofertas deste produto</summary>"
+        f'<div class="details-box">{"".join(rows)}</div>'
+        f"</details>"
+    )
+
+
+def _build_specs_drawer(rep: Any) -> str:
+    """Gaveta discreta com as especificações oficiais do anúncio (quando disponíveis)."""
+    if rep is None:
+        return ""
+    raw_aspects = getattr(rep, "aspects", None)
+    if not isinstance(raw_aspects, dict) or not raw_aspects:
+        return ""
+    rows: list[str] = []
+    for k, vals in list(raw_aspects.items())[:8]:
+        if isinstance(vals, (list, tuple)) and vals:
+            rows.append(
+                f'<div class="crit-mini-row">'
+                f"<span><b>{_text(str(k))}:</b></span>"
+                f"<span>{_text(', '.join(str(v) for v in vals))}</span></div>"
+            )
+    short_desc = getattr(rep, "short_description", None)
+    if isinstance(short_desc, str) and short_desc.strip():
+        rows.append(f'<div class="crit-mini-row"><span>{_text(short_desc.strip())}</span><span></span></div>')
+    if not rows:
+        return ""
+    return (
+        f'<details class="retro-details">'
+        f"<summary>▸ Ficha do anúncio</summary>"
         f'<div class="details-box">{"".join(rows)}</div>'
         f"</details>"
     )
@@ -924,6 +1018,7 @@ def ranked_group_row(
     )
 
     xray_html = _build_xray_drawer(group, score_pct)
+    specs_html = _build_specs_drawer(rep)
     offers_html = _build_offers_drawer(offers)
     card_cls = "prod top-pick" if is_top else "prod"
 
@@ -938,7 +1033,7 @@ def ranked_group_row(
             <div class="prod-title">{title_inner}</div>
             {meta_line}
             {highlights_html}
-            <div style="display:flex;gap:14px;flex-wrap:wrap">{xray_html}{offers_html}</div>
+            <div style="display:flex;gap:14px;flex-wrap:wrap">{xray_html}{specs_html}{offers_html}</div>
           </div>
           <div class="prod-price">
             <div class="price">{_text(main_price)}</div>
@@ -968,6 +1063,7 @@ def results_panel(
     all_groups: list[Any] | None = None,
     user_query: str | None = None,
     applied_budget_brl: Decimal | None = None,
+    ai_summary: str | None = None,
 ) -> str:
     del rejected_count, warnings
     meta_parts = [_plural(count, "produto", "produtos")]
@@ -982,7 +1078,7 @@ def results_panel(
     )
 
     guide_source = all_groups if all_groups is not None else page_groups
-    guide_html = _build_decision_guide_banner(guide_source) if page_groups else ""
+    guide_html = _build_decision_guide_banner(guide_source, ai_summary=ai_summary) if page_groups else ""
 
     banner_html = ""
     if relaxations:
@@ -1062,4 +1158,295 @@ def search_summary_box(
     return _h(
         f'<div class="crit"><div class="crit-h">Resumo da Busca</div>'
         f'<div class="crit-body">{body}{foot}</div></div>'
+    )
+
+
+def rag_answer_box(
+    *,
+    product_title: str,
+    question: str,
+    answer: str,
+    grounded: bool,
+) -> str:
+    """Caixa de resposta do Tira-Dúvidas Técnico RAG com selo explícito de fidelidade."""
+    seal = (
+        '<span class="badge-inline">✔ Confirmado na ficha do anúncio</span>'
+        if grounded
+        else '<span class="badge-inline partial">! Não informado pelo vendedor (zero invenção)</span>'
+    )
+    short_p = _short_product_name(product_title, 56)
+    return _h(
+        f"""
+        <div class="rag-answer">
+          <div class="rag-answer-head">
+            <b>{_text(short_p)}</b>
+            {seal}
+          </div>
+          <div class="rag-q">Pergunta: <i>"{_text(question)}"</i></div>
+          <div class="rag-a">{_text(answer)}</div>
+        </div>
+        """
+    )
+
+
+def _extract_sxs_spec_map(group: Any, rep: Any) -> dict[str, str]:
+    """Normaliza atributos técnicos principais para alinhamento linha a linha no SxS."""
+    facts = _extract_verified_facts(group, rep)
+    raw_aspects = getattr(rep, "aspects", None) if rep is not None else None
+    asp: dict[str, str] = {}
+    if isinstance(raw_aspects, dict):
+        for k, vals in raw_aspects.items():
+            if isinstance(vals, (list, tuple)) and vals:
+                asp[str(k).strip().casefold()] = ", ".join(str(v) for v in vals if str(v).strip())
+
+    def _pick(*keys: str) -> str | None:
+        for key in keys:
+            if key in asp and asp[key]:
+                return asp[key]
+        return None
+
+    spec_rows: dict[str, str] = {}
+    proc = _pick("processor", "cpu", "processor type")
+    if proc:
+        spec_rows["Processador"] = proc
+
+    ram = _pick("ram size", "ram", "memory") or (f"{facts['ram_gb']} GB" if facts["ram_gb"] else None)
+    if ram:
+        spec_rows["Memória RAM"] = ram
+
+    storage = _pick("ssd capacity", "storage capacity", "hard drive capacity") or facts["ssd_label"] or facts["storage_label"]
+    if storage:
+        spec_rows["Armazenamento"] = str(storage)
+
+    gpu = _pick("gpu", "graphics processing type") or facts["gpu_label"]
+    if gpu:
+        spec_rows["Vídeo / GPU"] = str(gpu)
+
+    screen = _pick("screen size", "display size", "maximum resolution", "display type")
+    if screen:
+        spec_rows["Tela"] = screen
+
+    bat = _pick("battery")
+    if bat:
+        spec_rows["Bateria"] = bat
+
+    ports = _pick("ports", "connectivity", "features")
+    if ports:
+        spec_rows["Conexões / Recursos"] = ports
+
+    warr = _pick("manufacturer warranty", "warranty")
+    if warr:
+        spec_rows["Garantia"] = warr
+
+    return spec_rows
+
+
+def sxs_product_comparison(group_a: Any, group_b: Any) -> str:
+    """Matriz visual Side-by-Side (SxS) destacando vencedores e diferenças entre dois produtos."""
+    offers_a = list(getattr(group_a, "offers", None) or [])
+    offers_b = list(getattr(group_b, "offers", None) or [])
+    rep_a = offers_a[0] if offers_a else None
+    rep_b = offers_b[0] if offers_b else None
+
+    title_a = _short_product_name(str(getattr(group_a, "canonical_title", "Opção A")), 50)
+    title_b = _short_product_name(str(getattr(group_b, "canonical_title", "Opção B")), 50)
+    url_a = _safe_http_url(getattr(rep_a, "item_web_url", None)) if rep_a else None
+    url_b = _safe_http_url(getattr(rep_b, "item_web_url", None)) if rep_b else None
+
+    price_a = effective_group_price_brl(group_a)
+    price_b = effective_group_price_brl(group_b)
+    score_a = max(0, min(100, int(round(float(group_a.score_breakdown.final_score) * 100))))
+    score_b = max(0, min(100, int(round(float(group_b.score_breakdown.final_score) * 100))))
+
+    badges_a: list[str] = []
+    badges_b: list[str] = []
+    if score_a > score_b:
+        badges_a.append('<span class="sxs-pill win">🏆 Melhor nota</span>')
+    elif score_b > score_a:
+        badges_b.append('<span class="sxs-pill win">🏆 Melhor nota</span>')
+    if price_a is not None and price_b is not None:
+        if price_a < price_b:
+            badges_a.append('<span class="sxs-pill save">💰 Mais barato</span>')
+        elif price_b < price_a:
+            badges_b.append('<span class="sxs-pill save">💰 Mais barato</span>')
+
+    head_a_link = f'<a href="{url_a}" target="_blank" rel="noopener noreferrer">{_text(title_a)} ↗</a>' if url_a else _text(title_a)
+    head_b_link = f'<a href="{url_b}" target="_blank" rel="noopener noreferrer">{_text(title_b)} ↗</a>' if url_b else _text(title_b)
+
+    # 1. Linha de Preço com cálculo exato da economia
+    price_a_txt = _text(format_money(price_a, "BRL")) if price_a is not None else "—"
+    price_b_txt = _text(format_money(price_b, "BRL")) if price_b is not None else "—"
+    p_cls_a = p_cls_b = ""
+    if price_a is not None and price_b is not None and price_a != price_b:
+        diff = abs(price_a - price_b)
+        diff_badge = f' <span class="sxs-delta">(-{_text(format_money(diff, "BRL"))})</span>'
+        if price_a < price_b:
+            p_cls_a = " sxs-win"
+            price_a_txt = f"<b>{price_a_txt}</b>{diff_badge}"
+        else:
+            p_cls_b = " sxs-win"
+            price_b_txt = f"<b>{price_b_txt}</b>{diff_badge}"
+
+    # 2. Linha de Nota com barra visual lado a lado
+    s_cls_a = " sxs-win" if score_a > score_b else ""
+    s_cls_b = " sxs-win" if score_b > score_a else ""
+    score_cell_a = (
+        f'<div class="sxs-score-line"><b>{score_a}/100</b>'
+        + (f' <span class="sxs-delta">(+{score_a - score_b} pts)</span>' if score_a > score_b else "")
+        + f'</div><div class="score-bar"><div class="score-fill" style="width:{score_a}%"></div></div>'
+    )
+    score_cell_b = (
+        f'<div class="sxs-score-line"><b>{score_b}/100</b>'
+        + (f' <span class="sxs-delta">(+{score_b - score_a} pts)</span>' if score_b > score_a else "")
+        + f'</div><div class="score-bar"><div class="score-fill" style="width:{score_b}%"></div></div>'
+    )
+
+    # 3. Frete e prazo
+    def _ship_info(rep: Any) -> tuple[str, bool]:
+        sh = getattr(rep, "shipping", None) if rep else None
+        if sh and getattr(sh, "known", False):
+            free = bool(getattr(sh, "free_shipping", False))
+            base = "Frete grátis" if free else (
+                f"Frete {format_money(sh.cost, sh.currency or 'USD')}" if getattr(sh, "cost", None) is not None else "A consultar"
+            )
+            days = getattr(sh, "estimated_max_days", None)
+            if days:
+                base += f" · até {days} dias"
+            return base, free
+        return "A confirmar no anúncio", False
+
+    ship_a_txt, free_a = _ship_info(rep_a)
+    ship_b_txt, free_b = _ship_info(rep_b)
+    sh_cls_a = " sxs-win" if free_a and not free_b else ""
+    sh_cls_b = " sxs-win" if free_b and not free_a else ""
+
+    # 4. Estado e Vendedor
+    cond_a = _translate_condition(getattr(rep_a, "condition", None)) or "—"
+    cond_b = _translate_condition(getattr(rep_b, "condition", None)) or "—"
+    cond_diff_cls = " sxs-diff-row" if cond_a != cond_b else ""
+
+    pct_a = effective_seller_pct(group_a)
+    pct_b = effective_seller_pct(group_b)
+    sel_a = f"{pct_a:.1f}% de aprovação".replace(".", ",") if pct_a > 0 else "Não informado"
+    sel_b = f"{pct_b:.1f}% de aprovação".replace(".", ",") if pct_b > 0 else "Não informado"
+    sel_cls_a = " sxs-win" if pct_a > pct_b and pct_a > 0 else ""
+    sel_cls_b = " sxs-win" if pct_b > pct_a and pct_b > 0 else ""
+
+    # 5. Linhas de especificações alinhadas (destacando onde há diferença!)
+    specs_a = _extract_sxs_spec_map(group_a, rep_a)
+    specs_b = _extract_sxs_spec_map(group_b, rep_b)
+    all_spec_keys = list(dict.fromkeys([*specs_a.keys(), *specs_b.keys()]))
+    spec_trs: list[str] = []
+    for key in all_spec_keys:
+        val_a = specs_a.get(key, "—")
+        val_b = specs_b.get(key, "—")
+        is_diff = val_a.casefold() != val_b.casefold()
+        row_cls = ' class="sxs-diff-row"' if is_diff else ""
+        diff_dot = ' <span class="sxs-diff-tag">≠</span>' if is_diff else ""
+        spec_trs.append(
+            f"<tr{row_cls}>"
+            f'<td class="sxs-crit-cell">{_text(key)}{diff_dot}</td>'
+            f"<td>{_text(val_a)}</td>"
+            f"<td>{_text(val_b)}</td>"
+            f"</tr>"
+        )
+
+    # 6. Veredito direto de 1 linha
+    if score_a >= score_b and (price_a is None or price_b is None or price_a <= price_b):
+        verdict = f"<b>{_text(title_a)}</b> vence tanto na nota geral quanto no custo."
+    elif score_b > score_a and (price_a is None or price_b is None or price_b <= price_a):
+        verdict = f"<b>{_text(title_b)}</b> vence tanto na nota geral quanto no custo."
+    else:
+        top_t = title_a if score_a >= score_b else title_b
+        cheap_t = title_a if (price_a or Decimal("999999")) < (price_b or Decimal("999999")) else title_b
+        verdict = f"Escolha <b>{_text(top_t)}</b> pelo conjunto mais completo, ou <b>{_text(cheap_t)}</b> para gastar menos."
+
+    same_model_note = ""
+    raw_ta = str(getattr(group_a, "canonical_title", "")).strip().casefold()
+    raw_tb = str(getattr(group_b, "canonical_title", "")).strip().casefold()
+    if raw_ta and raw_ta == raw_tb:
+        same_model_note = (
+            '<div class="cmp-warn-banner">⚠ Atenção: as duas opções escolhidas têm exatamente o mesmo título/modelo — '
+            "abaixo estão apenas eventuais diferenças de oferta, frete ou vendedor.</div>"
+        )
+
+    return _h(
+        f"""
+        <div class="sxs-wrap">
+          <div class="sxs-title-bar">
+            <b>⚖ Comparação Lado a Lado (SxS)</b>
+            <span class="sxs-legend"><span class="sxs-win-dot">■</span> Vantagem direta · <span class="sxs-diff-tag">≠</span> Diferença na ficha</span>
+          </div>
+          {same_model_note}
+          <table class="sxs-table">
+            <thead>
+              <tr>
+                <th class="sxs-crit-col">Critério</th>
+                <th class="sxs-prod-col">
+                  <div class="sxs-prod-head">{head_a_link}</div>
+                  <div class="sxs-badges">{"".join(badges_a)}</div>
+                </th>
+                <th class="sxs-prod-col">
+                  <div class="sxs-prod-head">{head_b_link}</div>
+                  <div class="sxs-badges">{"".join(badges_b)}</div>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="sxs-crit-cell">Preço estimado</td>
+                <td class="sxs-price-cell{p_cls_a}">{price_a_txt}</td>
+                <td class="sxs-price-cell{p_cls_b}">{price_b_txt}</td>
+              </tr>
+              <tr>
+                <td class="sxs-crit-cell">Nota BuscaAI</td>
+                <td class="{s_cls_a.strip()}">{score_cell_a}</td>
+                <td class="{s_cls_b.strip()}">{score_cell_b}</td>
+              </tr>
+              <tr>
+                <td class="sxs-crit-cell">Frete e prazo</td>
+                <td class="{sh_cls_a.strip()}">{_text(ship_a_txt)}</td>
+                <td class="{sh_cls_b.strip()}">{_text(ship_b_txt)}</td>
+              </tr>
+              <tr class="{cond_diff_cls.strip()}">
+                <td class="sxs-crit-cell">Estado</td>
+                <td>{_text(cond_a)}</td>
+                <td>{_text(cond_b)}</td>
+              </tr>
+              <tr>
+                <td class="sxs-crit-cell">Vendedor</td>
+                <td class="{sel_cls_a.strip()}">{_text(sel_a)}</td>
+                <td class="{sel_cls_b.strip()}">{_text(sel_b)}</td>
+              </tr>
+              {"".join(spec_trs)}
+            </tbody>
+          </table>
+          <div class="sxs-verdict">🎯 {verdict}</div>
+        </div>
+        """
+    )
+
+
+def same_product_warning_box(product_label: str | None = None) -> str:
+    """Aviso claro e visível quando o usuário tenta comparar o mesmo produto com ele mesmo."""
+    detail = f" (<b>{_text(product_label)}</b>)" if product_label else ""
+    return _h(
+        f"""
+        <div class="cmp-warn-box">
+          <b>⚠ Produtos iguais selecionados:</b> você escolheu o mesmo item nas duas colunas{detail}.
+          Selecione uma <b>opção diferente</b> na coluna ao lado para comparar as diferenças!
+        </div>
+        """
+    )
+
+
+def comparison_answer_box(comparison_text: str) -> str:
+    """Caixa limpa para avisos ou texto simples de comparação."""
+    return _h(
+        f"""
+        <div class="rag-answer">
+          <div class="rag-answer-head"><b>⚖ Comparação Lado a Lado</b></div>
+          <div class="rag-a">{_text(comparison_text)}</div>
+        </div>
+        """
     )
