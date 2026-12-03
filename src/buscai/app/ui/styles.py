@@ -39,7 +39,7 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
 }
 [data-testid="stMain"], section.main { overflow-x: hidden; }
 [data-testid="stMainBlockContainer"], .block-container {
-  max-width: 1180px !important;
+  max-width: 1260px !important;
   padding: 0 22px 0 !important;
 }
 [data-testid="stVerticalBlock"] { gap: 0.45rem; }
@@ -557,7 +557,7 @@ li[role="option"][aria-selected="true"],
 }
 .bw a.btn-sm:hover { background: #0000C4; }
 
-/* ---------- Tela de Busca / Chat ---------- */
+/* ---------- Tela de Busca / Chat (Central e Lateral Contínuo) ---------- */
 .st-key-janela_assistente {
   border: 1px solid #444;
   background: var(--panel);
@@ -567,6 +567,29 @@ li[role="option"][aria-selected="true"],
   margin: 14px auto;
   width: 100%;
   max-width: 880px;
+}
+.st-key-janela_assistente_lateral {
+  border: 1px solid #444;
+  background: var(--panel);
+  box-shadow: 3px 3px 0 var(--shadow);
+  padding: 0 !important;
+  gap: 0 !important;
+  margin: 12px 0;
+  width: 100%;
+}
+.st-key-janela_assistente_lateral .chat-scroll {
+  height: 360px;
+  min-height: 260px;
+  max-height: 420px;
+}
+.st-key-janela_assistente_lateral .bubble {
+  max-width: 88%;
+  font-size: 13px;
+}
+.st-key-janela_assistente_lateral [data-testid="stForm"] {
+  border: 0 !important;
+  background: var(--panel);
+  padding: 10px 12px 6px !important;
 }
 .win-h {
   background: var(--navy);
@@ -636,7 +659,26 @@ li[role="option"][aria-selected="true"],
   background: var(--panel);
 }
 
-/* ---------- Tela de Resultados (enxuta, escaneável, estilo Buscapé 2001) ---------- */
+/* ---------- Tela de Resultados e Barra Rápida de Ordenação/Preço ---------- */
+.st-key-barra_resultados_topo {
+  border: 1px solid #444;
+  background: var(--panel);
+  box-shadow: 3px 3px 0 var(--shadow);
+  padding: 0 0 8px !important;
+  gap: 0 !important;
+  margin: 12px 0 10px;
+}
+.st-key-barra_resultados_topo [data-testid="stHorizontalBlock"] {
+  padding: 6px 12px 2px;
+}
+.st-key-barra_resultados_topo [data-testid="stForm"] {
+  border: 0 !important;
+  padding: 0 !important;
+  background: transparent;
+}
+.st-key-barra_resultados_topo [data-testid="stForm"] [data-testid="stHorizontalBlock"] {
+  padding: 0 !important;
+}
 .st-key-painel_filtros, .st-key-janela_resultados {
   border: 1px solid #444;
   background: var(--panel);

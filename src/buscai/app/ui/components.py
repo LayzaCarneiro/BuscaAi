@@ -246,12 +246,15 @@ def title_bar(mode_label: str | None = None) -> str:
 
 
 def site_header(active_page: str = "home", *, has_results: bool = False) -> str:
-    del has_results  # mantido na assinatura por compatibilidade; aba Recomendações fica sempre acessível
+    del has_results
     nav_items = [
         _link("Home", HOME_HREF, active=(active_page == "home")),
         _link("Como Funciona", HOW_HREF, active=(active_page == "como_funciona")),
-        _link("Buscar", SEARCH_HREF, active=(active_page == "busca")),
-        _link("Recomendações", RESULTS_HREF, active=(active_page == "resultados")),
+        _link(
+            "Buscar &amp; Recomendações",
+            RESULTS_HREF if active_page == "resultados" else SEARCH_HREF,
+            active=(active_page in {"busca", "resultados"}),
+        ),
     ]
 
     return _h(

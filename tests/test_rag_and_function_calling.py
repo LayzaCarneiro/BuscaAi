@@ -206,6 +206,13 @@ def test_streamlit_apptest_results_rag_and_comparison_panel(monkeypatch: pytest.
     assert not at.exception
     assert at.session_state["page"] == "resultados"
 
+    # Verifica Split-View unificado: Chat ("Mensagem") + Produtos ("Recomendações Ordenadas") visíveis juntos!
+    split_msg_inputs = [ti for ti in at.text_input if ti.label == "Mensagem"]
+    assert len(split_msg_inputs) == 1
+    initial_rendered = "\n".join(m.value for m in at.markdown)
+    assert "Seu Chat Contínuo" in initial_rendered
+    assert "Recomendações Ordenadas" in initial_rendered
+
     # Usa o Tira-Dúvidas Técnico RAG na tela de resultados
     rag_inputs = [ti for ti in at.text_input if ti.label == "Sua dúvida sobre este item"]
     assert len(rag_inputs) == 1

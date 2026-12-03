@@ -99,7 +99,9 @@ def queue_user_message(message: str, *, profile_code: str | None = None) -> None
     if profile_code is not None:
         ss.selected_profile = profile_code
     ss.chat_error = None
-    navigate_to("busca")
+    # Mantém a página unificada (não esconde resultados existentes ao enviar nova mensagem no chat!)
+    target_page = "resultados" if ss.get("search_result") is not None else "busca"
+    navigate_to(target_page)
     ss.messages.append({"role": "user", "text": clean_msg})
     ss.pending_user_text = clean_msg
     ss.pending_budget = None
@@ -287,13 +289,20 @@ def render_how_it_works() -> None:
     render_page_footer()
 
 
-# ---------- Tela: Busca ----------
-def render_assistant() -> None:
+# ---------- Workspace Unificado: Chat Contínuo (35%) + Produtos & SxS (65%) ----------
+def render_assistant(
+    *,
+    compact: bool = False,
+    search_resp: Any | None = None,
+    applied_budget_brl: Decimal | None = None,
+) -> None:
     ss = st.session_state
     busy = bool(ss.awaiting_agent)
+    container_key = "janela_assistente_lateral" if compact else "janela_assistente"
 
-    with st.container(key="janela_assistente"):
-        md(c.window_header("Assistente de Compras", c.SLOGAN))
+    with st.container(key=container_key):
+        header_sub = None if compact else c.SLOGAN
+        md(c.window_header("💬 Seu Chat Contínuo" if compact else "Assistente de Compras", header_sub))
         md(c.chat_log(ss.messages, typing=busy))
 
         with st.form("form_busca", clear_on_submit=True):
@@ -304,22 +313,38 @@ def render_assistant() -> None:
                 if ss.selected_profile in profile_codes
                 else 0
             )
-            col_prof, col_msg, col_btn = st.columns([1.8, 3.8, 1.0], vertical_alignment="bottom", gap="small")
-            chosen_profile = col_prof.selectbox(
-                "Perfil de prioridade",
-                options=profile_codes,
-                index=current_idx,
-                format_func=lambda code: profile_labels[code],
-                disabled=busy,
-            )
-            text = col_msg.text_input(
-                "Mensagem",
-                placeholder="Ex.: notebook 16GB RAM até R$ 4.500 para programar",
-                disabled=busy,
-            )
-            sent = col_btn.form_submit_button("Enviar", use_container_width=True, disabled=busy)
+            if compact:
+                chosen_profile = st.selectbox(
+                    "Perfil de prioridade",
+                    options=profile_codes,
+                    index=current_idx,
+                    format_func=lambda code: profile_labels[code],
+                    disabled=busy,
+                )
+                col_msg, col_btn = st.columns([2.9, 1.1], vertical_alignment="bottom", gap="small")
+                text = col_msg.text_input(
+                    "Mensagem",
+                    placeholder="Ex.: até R$ 3.800, só novo, ou compare #1 e #2",
+                    disabled=busy,
+                )
+                sent = col_btn.form_submit_button("Enviar", use_container_width=True, disabled=busy)
+            else:
+                col_prof, col_msg, col_btn = st.columns([1.8, 3.8, 1.0], vertical_alignment="bottom", gap="small")
+                chosen_profile = col_prof.selectbox(
+                    "Perfil de prioridade",
+                    options=profile_codes,
+                    index=current_idx,
+                    format_func=lambda code: profile_labels[code],
+                    disabled=busy,
+                )
+                text = col_msg.text_input(
+                    "Mensagem",
+                    placeholder="Ex.: notebook 16GB RAM até R$ 4.500 para programar",
+                    disabled=busy,
+                )
+                sent = col_btn.form_submit_button("Enviar", use_container_width=True, disabled=busy)
 
-        if not ss.messages and not busy:
+        if not ss.messages and not busy and not compact:
             md('<div class="shortcut-label">Sugestões rápidas (1 clique):</div>')
             with st.container(key="atalhos_busca"):
                 q_cols = st.columns(len(QUICK_EXAMPLES), gap="small")
@@ -328,15 +353,20 @@ def render_assistant() -> None:
                         queue_user_message(sample_query, profile_code=chosen_profile)
                         st.rerun()
 
-        if ss.search_result is not None and not busy:
+        if compact and not busy:
             with st.container(key="acoes_secundarias"):
-                b_col1, b_col2 = st.columns(2, gap="small")
-                if b_col1.button("Ver recomendações atuais »", key="ver_ultimos", use_container_width=True):
-                    navigate_to("resultados")
-                    st.rerun()
-                if b_col2.button("Recomeçar conversa", key="limpar_chat", use_container_width=True):
+                if st.button("« Nova busca limpa", key="nova_busca", use_container_width=True):
                     reset_conversation()
                     st.rerun()
+
+        if compact and search_resp is not None:
+            md(
+                c.search_summary_box(
+                    search_resp,
+                    applied_budget_brl=applied_budget_brl,
+                    last_user_query=ss.last_user_query,
+                )
+            )
 
     if sent and text.strip():
         queue_user_message(text.strip(), profile_code=chosen_profile)
@@ -406,14 +436,7 @@ def process_pending() -> None:
     st.rerun()
 
 
-def render_search() -> None:
-    render_chrome_header("busca")
-    render_assistant()
-    render_page_footer()
-    process_pending()
-
-
-# ---------- Tela: Resultados ----------
+# ---------- Utilitários e Painéis de Resultados ----------
 def extract_search_response(payload: Any) -> Any:
     if payload is None:
         return None
@@ -457,35 +480,37 @@ def go_page(number: int) -> None:
     st.session_state.result_page = number
 
 
-def render_filters(search_resp: Any, applied_budget_brl: Decimal | None) -> None:
+def render_sort_and_price_toolbar() -> None:
+    """Barra compacta de ordenação rápida e faixa de preço ao vivo acima dos cards."""
     ss = st.session_state
 
-    with st.container(key="painel_filtros"):
-        md(c.window_header("Organizar & Refinar"))
+    with st.container(key="barra_resultados_topo"):
+        md(c.window_header("⭐ Ordenação Rápida & Filtro de Preço"))
+        t_col_sort, t_col_price = st.columns([1.45, 2.35], vertical_alignment="top", gap="medium")
 
-        sort_codes = [code for code, _ in SORT_OPTIONS]
-        sort_labels = {code: label for code, label in SORT_OPTIONS}
-        sort_idx = sort_codes.index(ss.sort_by) if ss.sort_by in sort_codes else 0
-        chosen_sort = st.selectbox(
-            "Ordenar resultados",
-            options=sort_codes,
-            index=sort_idx,
-            format_func=lambda code: sort_labels[code],
-            key="sel_ordenar",
-        )
-        if chosen_sort != ss.sort_by:
-            ss.sort_by = chosen_sort
-            ss.result_page = 1
-            st.rerun()
+        with t_col_sort:
+            sort_codes = [code for code, _ in SORT_OPTIONS]
+            sort_labels = {code: label for code, label in SORT_OPTIONS}
+            sort_idx = sort_codes.index(ss.sort_by) if ss.sort_by in sort_codes else 0
+            chosen_sort = st.selectbox(
+                "Ordenar resultados",
+                options=sort_codes,
+                index=sort_idx,
+                format_func=lambda code: sort_labels[code],
+                key="sel_ordenar",
+            )
+            if chosen_sort != ss.sort_by:
+                ss.sort_by = chosen_sort
+                ss.result_page = 1
+                st.rerun()
 
-        md('<div class="sidebar-title">Faixa de preço (R$)</div>')
-        with st.form("form_filtros"):
-            p_col1, p_col2 = st.columns(2, gap="small")
-            lo_text = p_col1.text_input("Mínimo", placeholder="1.000", key=f"f_min_{ss.filter_nonce}")
-            hi_text = p_col2.text_input("Máximo", placeholder="4.500", key=f"f_max_{ss.filter_nonce}")
-            col_apply, col_clear = st.columns(2, gap="small")
-            apply = col_apply.form_submit_button("Filtrar", use_container_width=True)
-            clear = col_clear.form_submit_button("Limpar", use_container_width=True)
+        with t_col_price:
+            with st.form("form_filtros"):
+                p_col1, p_col2, p_col3, p_col4 = st.columns([1.1, 1.1, 0.9, 0.85], vertical_alignment="bottom", gap="small")
+                lo_text = p_col1.text_input("Mín. (R$)", placeholder="1.000", key=f"f_min_{ss.filter_nonce}")
+                hi_text = p_col2.text_input("Máx. (R$)", placeholder="4.500", key=f"f_max_{ss.filter_nonce}")
+                apply = p_col3.form_submit_button("Filtrar", use_container_width=True)
+                clear = p_col4.form_submit_button("Limpar", use_container_width=True)
 
         if clear:
             ss.filters = {"min": None, "max": None}
@@ -507,36 +532,6 @@ def render_filters(search_resp: Any, applied_budget_brl: Decimal | None) -> None
                     ss.result_page = 1
         if ss.filter_error:
             md(f'<div class="form-error">{ss.filter_error}</div>')
-
-        md('<div class="sidebar-title">Ajustar pedido com IA</div>')
-        with st.form("form_refino_rapido", clear_on_submit=True):
-            refine_text = st.text_input(
-                "Novo critério",
-                placeholder='Ex.: "só condição novo" ou "marca Dell"',
-                label_visibility="collapsed",
-            )
-            refine_sent = st.form_submit_button("Refinar busca", use_container_width=True)
-
-        if refine_sent and refine_text.strip():
-            queue_user_message(refine_text.strip())
-            st.rerun()
-
-        with st.container(key="acoes_secundarias"):
-            a_col1, a_col2 = st.columns(2, gap="small")
-            if a_col1.button("💬 Ver chat", key="refinar_chat", use_container_width=True):
-                navigate_to("busca")
-                st.rerun()
-            if a_col2.button("« Nova busca", key="nova_busca", use_container_width=True):
-                reset_conversation()
-                st.rerun()
-
-        md(
-            c.search_summary_box(
-                search_resp,
-                applied_budget_brl=applied_budget_brl,
-                last_user_query=ss.last_user_query,
-            )
-        )
 
 
 def render_pagination(page: int, total_pages: int, start: int, end: int, count: int) -> None:
@@ -716,19 +711,19 @@ def render_product_advisor_tools(visible_groups: list[Any]) -> None:
                             md(c.sxs_product_comparison(visible_groups[ia], visible_groups[ib]))
 
 
-def render_results() -> None:
+def render_workspace() -> None:
+    """Tela unificada: Chat central antes da 1ª busca; Split-View 35% Chat + 65% Produtos quando há resultados."""
     chat_payload = st.session_state.search_result
     search_resp = extract_search_response(chat_payload)
 
-    render_chrome_header("resultados")
     if search_resp is None:
-        md(c.placeholder_box("Nenhuma busca ativa", "Conte ao assistente o que você procura para ver recomendações."))
-        if st.button("Ir para a busca"):
-            reset_conversation()
-            st.rerun()
+        render_chrome_header("busca")
+        render_assistant(compact=False)
         render_page_footer()
+        process_pending()
         return
 
+    render_chrome_header("resultados")
     applied_budget: Decimal | None = None
     ctx = getattr(chat_payload, "conversation_context", None)
     if ctx is not None:
@@ -737,13 +732,21 @@ def render_results() -> None:
     groups = apply_price_filter(list(search_resp.products), st.session_state.filters)
     sorted_groups = apply_sorting(groups, st.session_state.sort_by)
 
-    left, right = st.columns([1.05, 3.45], gap="medium")
-    with left:
-        render_filters(search_resp, applied_budget)
-    with right:
+    # Coluna da esquerda (~35%) = Chat contínuo | Coluna da direita (~65%) = Produtos + Ordenação + Preço + SxS
+    col_chat, col_products = st.columns([1.35, 2.50], gap="medium")
+    with col_chat:
+        render_assistant(
+            compact=True,
+            search_resp=search_resp,
+            applied_budget_brl=applied_budget,
+        )
+    with col_products:
+        render_sort_and_price_toolbar()
         render_results_window(search_resp, sorted_groups, applied_budget_brl=applied_budget)
         render_product_advisor_tools(sorted_groups)
+
     render_page_footer()
+    process_pending()
 
 
 # ---------- Roteamento ----------
@@ -753,7 +756,7 @@ md(f"<style>{GLOBAL_CSS}</style>")
 PAGES = {
     "home": render_home,
     "como_funciona": render_how_it_works,
-    "busca": render_search,
-    "resultados": render_results,
+    "busca": render_workspace,
+    "resultados": render_workspace,
 }
 PAGES[st.session_state.page]()
