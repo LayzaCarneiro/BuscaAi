@@ -662,11 +662,37 @@ def ask_agent(
             tool_used="clarify",
         )
 
-    if decision.action == "comparar_produtos" and len(active_list) >= 2:
+    if decision.action == "comparar_produtos" and active_list:
+        if len(active_list) == 1:
+            only_title = getattr(active_list[0], "canonical_title", "o produto atual")
+            return AgentReply(
+                kind="tool_answer",
+                text=(
+                    f"Só há 1 produto recomendado na lista atual ({only_title}), "
+                    "então ainda não há um segundo item diferente para comparar lado a lado."
+                ),
+                mode=mode,
+                mode_label=mode_label,
+                tool_used="comparar_produtos",
+            )
         grp_a = resolve_product_reference(decision.ref_a, active_list) or active_list[0]
         grp_b = resolve_product_reference(decision.ref_b, active_list) or active_list[1]
-        if grp_a is grp_b and len(active_list) >= 2:
-            grp_b = active_list[1] if grp_a is active_list[0] else active_list[0]
+        same_id = (
+            grp_a is grp_b
+            or getattr(grp_a, "product_group_id", object()) == getattr(grp_b, "product_group_id", object())
+        )
+        if same_id:
+            dup_title = getattr(grp_a, "canonical_title", "este produto")
+            return AgentReply(
+                kind="tool_answer",
+                text=(
+                    f"Você selecionou o mesmo produto nas duas opções ({dup_title}). "
+                    "Escolha dois itens diferentes da lista (ex.: #1 e #2) para ver as diferenças lado a lado!"
+                ),
+                mode=mode,
+                mode_label=mode_label,
+                tool_used="comparar_produtos",
+            )
         cmp_text = compare_product_groups(grp_a, grp_b)
         return AgentReply(
             kind="tool_answer",

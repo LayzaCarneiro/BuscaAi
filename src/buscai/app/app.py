@@ -677,7 +677,12 @@ def render_product_advisor_tools(visible_groups: list[Any]) -> None:
                 )
             )
 
-        if len(visible_groups) >= 2:
+        if len(visible_groups) == 1:
+            md(
+                '<div class="cmp-warn-box"><b>⚖ Comparador Lado a Lado:</b> há apenas 1 produto aprovado nesta busca '
+                "— amplie o orçamento ou os filtros para comparar dois itens diferentes.</div>"
+            )
+        elif len(visible_groups) >= 2:
             with st.form("form_comparar_produtos"):
                 c_col_a, c_col_b, c_col_btn = st.columns([2.1, 2.1, 1.0], vertical_alignment="bottom", gap="small")
                 idx_a = c_col_a.selectbox("Comparar opção A", options=indices, index=0, format_func=_fmt_opt, key="cmp_a")
@@ -692,18 +697,23 @@ def render_product_advisor_tools(visible_groups: list[Any]) -> None:
 
             if cmp_sent:
                 if idx_a == idx_b:
-                    ss.cmp_result = {"error": "Selecione dois produtos diferentes para comparar lado a lado."}
+                    ss.cmp_result = {"same_label": _fmt_opt(idx_a)}
                 else:
                     ss.cmp_result = {"idx_a": idx_a, "idx_b": idx_b}
 
-            if isinstance(ss.cmp_result, dict):
-                if "error" in ss.cmp_result:
-                    md(c.comparison_answer_box(str(ss.cmp_result["error"])))
+            if isinstance(ss.cmp_result, str) and ss.cmp_result:
+                md(c.same_product_warning_box())
+            elif isinstance(ss.cmp_result, dict):
+                if "same_label" in ss.cmp_result or "error" in ss.cmp_result:
+                    md(c.same_product_warning_box(ss.cmp_result.get("same_label")))
                 else:
                     ia = int(ss.cmp_result.get("idx_a", 0))
                     ib = int(ss.cmp_result.get("idx_b", 1))
-                    if 0 <= ia < len(visible_groups) and 0 <= ib < len(visible_groups) and ia != ib:
-                        md(c.sxs_product_comparison(visible_groups[ia], visible_groups[ib]))
+                    if 0 <= ia < len(visible_groups) and 0 <= ib < len(visible_groups):
+                        if ia == ib:
+                            md(c.same_product_warning_box(_fmt_opt(ia)))
+                        else:
+                            md(c.sxs_product_comparison(visible_groups[ia], visible_groups[ib]))
 
 
 def render_results() -> None:

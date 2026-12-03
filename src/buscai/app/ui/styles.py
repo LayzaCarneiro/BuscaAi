@@ -1002,6 +1002,22 @@ details.retro-details > summary:hover { text-decoration: underline; }
   font-size: 12.5px;
   color: #111;
 }
+.cmp-warn-box {
+  margin: 8px 14px 4px;
+  padding: 10px 14px;
+  background: #FFF6D6;
+  border: 1px solid #C99A00;
+  color: #5C4300;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.cmp-warn-banner {
+  background: #FFF6D6;
+  border-bottom: 1px solid #D8B46A;
+  padding: 7px 12px;
+  font-size: 12px;
+  color: #5C4300;
+}
 
 /* Resumo lateral compacto */
 .crit { border-top: 1px solid #999; margin-top: 4px; }

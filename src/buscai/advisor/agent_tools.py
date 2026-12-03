@@ -241,7 +241,14 @@ def route_turn_deterministic(message: str, active_groups: Sequence[Any]) -> Tool
             used_llm_tool_call=False,
         )
 
-    if len(active_groups) >= 2 and _COMPARE_RE.search(clean):
+    if active_groups and _COMPARE_RE.search(clean):
+        if len(active_groups) == 1:
+            return ToolRoutingDecision(
+                action="comparar_produtos",
+                ref_a="#1",
+                ref_b="#1",
+                used_llm_tool_call=False,
+            )
         nums = re.findall(r"#?\b([1-9])\b", norm_msg)
         if len(nums) >= 2:
             return ToolRoutingDecision(
@@ -250,18 +257,29 @@ def route_turn_deterministic(message: str, active_groups: Sequence[Any]) -> Tool
                 ref_b=f"#{nums[1]}",
                 used_llm_tool_call=False,
             )
-        # Tenta localizar duas marcas/títulos distintos mencionados
+        # Tenta localizar marcas/títulos mencionados (incluindo repetição da mesma marca, ex.: "Lenovo com Lenovo")
         matched_indices: list[int] = []
+        repeated_same_idx: int | None = None
         for idx, grp in enumerate(active_groups):
             t_norm = _norm(str(getattr(grp, "canonical_title", "")))
             brand_tok = t_norm.split()[0] if t_norm else ""
-            if brand_tok and len(brand_tok) >= 2 and brand_tok in norm_msg and idx not in matched_indices:
-                matched_indices.append(idx)
+            if brand_tok and len(brand_tok) >= 2 and brand_tok in norm_msg:
+                if len(re.findall(rf"\b{re.escape(brand_tok)}\b", norm_msg)) >= 2:
+                    repeated_same_idx = idx
+                if idx not in matched_indices:
+                    matched_indices.append(idx)
         if len(matched_indices) >= 2:
             return ToolRoutingDecision(
                 action="comparar_produtos",
                 ref_a=f"#{matched_indices[0] + 1}",
                 ref_b=f"#{matched_indices[1] + 1}",
+                used_llm_tool_call=False,
+            )
+        if repeated_same_idx is not None and len(matched_indices) == 1:
+            return ToolRoutingDecision(
+                action="comparar_produtos",
+                ref_a=f"#{repeated_same_idx + 1}",
+                ref_b=f"#{repeated_same_idx + 1}",
                 used_llm_tool_call=False,
             )
         return ToolRoutingDecision(

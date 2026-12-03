@@ -125,6 +125,16 @@ def test_function_calling_agent_clarify_compare_and_product_qa() -> None:
     assert cmp_reply.text is not None
     assert "Comparativo direto" in cmp_reply.text
 
+    # 3b. Pedir para comparar o mesmo produto (#1 com #1) avisa claramente o usuário
+    same_cmp = ask_agent(
+        "compare o #1 com o #1",
+        active_products=active_groups,
+        environ=env,
+    )
+    assert same_cmp.kind == "tool_answer"
+    assert same_cmp.text is not None
+    assert "mesmo produto" in same_cmp.text.casefold()
+
     # 4. Conversa aciona ferramenta `consultar_ficha_produto` (RAG) sobre o #1
     qa_reply = ask_agent(
         "esse primeiro permite upgrade de SSD M.2?",
@@ -218,3 +228,12 @@ def test_streamlit_apptest_results_rag_and_comparison_panel(monkeypatch: pytest.
     assert "Comparação Lado a Lado (SxS)" in rendered_after_cmp
     assert 'class="sxs-table"' in rendered_after_cmp
     assert "sxs-win" in rendered_after_cmp
+
+    # Selecionar o mesmo produto nas duas colunas (opção A == opção B == 0) mostra aviso claro
+    cmp_b_box = [sb for sb in at.selectbox if sb.key == "cmp_b"][0]
+    cmp_b_box.set_value(0)
+    [btn for btn in at.button if "Comparar" in btn.label][0].click()
+    at.run()
+    assert not at.exception
+    rendered_same = "\n".join(m.value for m in at.markdown)
+    assert "Produtos iguais selecionados" in rendered_same

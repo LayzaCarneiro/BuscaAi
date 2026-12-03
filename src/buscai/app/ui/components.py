@@ -1358,6 +1358,15 @@ def sxs_product_comparison(group_a: Any, group_b: Any) -> str:
         cheap_t = title_a if (price_a or Decimal("999999")) < (price_b or Decimal("999999")) else title_b
         verdict = f"Escolha <b>{_text(top_t)}</b> pelo conjunto mais completo, ou <b>{_text(cheap_t)}</b> para gastar menos."
 
+    same_model_note = ""
+    raw_ta = str(getattr(group_a, "canonical_title", "")).strip().casefold()
+    raw_tb = str(getattr(group_b, "canonical_title", "")).strip().casefold()
+    if raw_ta and raw_ta == raw_tb:
+        same_model_note = (
+            '<div class="cmp-warn-banner">⚠ Atenção: as duas opções escolhidas têm exatamente o mesmo título/modelo — '
+            "abaixo estão apenas eventuais diferenças de oferta, frete ou vendedor.</div>"
+        )
+
     return _h(
         f"""
         <div class="sxs-wrap">
@@ -1365,6 +1374,7 @@ def sxs_product_comparison(group_a: Any, group_b: Any) -> str:
             <b>⚖ Comparação Lado a Lado (SxS)</b>
             <span class="sxs-legend"><span class="sxs-win-dot">■</span> Vantagem direta · <span class="sxs-diff-tag">≠</span> Diferença na ficha</span>
           </div>
+          {same_model_note}
           <table class="sxs-table">
             <thead>
               <tr>
@@ -1409,6 +1419,19 @@ def sxs_product_comparison(group_a: Any, group_b: Any) -> str:
             </tbody>
           </table>
           <div class="sxs-verdict">🎯 {verdict}</div>
+        </div>
+        """
+    )
+
+
+def same_product_warning_box(product_label: str | None = None) -> str:
+    """Aviso claro e visível quando o usuário tenta comparar o mesmo produto com ele mesmo."""
+    detail = f" (<b>{_text(product_label)}</b>)" if product_label else ""
+    return _h(
+        f"""
+        <div class="cmp-warn-box">
+          <b>⚠ Produtos iguais selecionados:</b> você escolheu o mesmo item nas duas colunas{detail}.
+          Selecione uma <b>opção diferente</b> na coluna ao lado para comparar as diferenças!
         </div>
         """
     )
