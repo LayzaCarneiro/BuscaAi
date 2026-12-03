@@ -826,6 +826,45 @@ details.retro-details > summary:hover { text-decoration: underline; }
 .st-key-pg_atual button:disabled * { color: var(--navy) !important; font-weight: 700 !important; }
 .page-info { font-size: 12px; color: #333; }
 
+/* Painel Tira-Dúvidas RAG e Comparador Lado a Lado */
+.st-key-painel_consultor {
+  border: 1px solid #444;
+  background: var(--panel);
+  box-shadow: 3px 3px 0 var(--shadow);
+  padding: 0 0 12px !important;
+  margin: 12px 0 4px;
+}
+.st-key-painel_consultor [data-testid="stForm"] {
+  border: 0 !important;
+  padding: 8px 14px 4px !important;
+  background: transparent;
+}
+.advisor-note {
+  font-size: 12px;
+  color: #333;
+  padding: 8px 14px 0;
+  line-height: 1.4;
+}
+.rag-answer {
+  margin: 8px 14px 2px;
+  padding: 10px 12px;
+  background: #FFFFFF;
+  border: 1px solid #9A988B;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.rag-answer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+  color: var(--navy);
+}
+.rag-q { font-size: 12px; color: #555; margin-bottom: 4px; }
+.rag-a { color: #111; }
+
 /* Resumo lateral compacto */
 .crit { border-top: 1px solid #999; margin-top: 4px; }
 .crit-h { font-weight: 700; font-size: 12px; background: #DDDAD0; padding: 6px 12px; color: #111; border-bottom: 1px solid #B5B3A6; }

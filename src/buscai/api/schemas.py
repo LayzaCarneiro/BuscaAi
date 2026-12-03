@@ -448,6 +448,8 @@ class RankedOfferSchema(BaseModel):
     condition: str | None = None
     brand: str | None = None
     model: str | None = None
+    short_description: str | None = None
+    aspects: dict[str, list[str]] = Field(default_factory=dict)
     image_url: str | None = None
     item_web_url: str | None = None
     seller: SellerSchema
@@ -639,6 +641,8 @@ def _convert_offer(
         condition=cand.condition,
         brand=cand.brand,
         model=cand.model,
+        short_description=cand.short_description,
+        aspects={k: list(v) for k, v in cand.aspects.items()},
         image_url=cand.image_url,
         item_web_url=cand.item_web_url,
         seller=seller_schema,

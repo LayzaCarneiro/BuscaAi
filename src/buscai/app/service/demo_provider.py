@@ -251,12 +251,19 @@ def _demo_catalog() -> dict[str, tuple[Candidate, ...]]:
                 brand="Lenovo",
                 model="IdeaPad Slim 5",
                 categories=("Laptops & Netbooks", "notebook"),
+                short_description=(
+                    "Chassi de alumínio leve (1,46 kg), slot SSD M.2 2242/2280 PCIe 4.0 substituível (permite upgrade de SSD até 1 TB), "
+                    "memória LPDDR5 soldada, bateria interna integrada de 56,6 Wh (não removível) com recarga rápida USB-C 65W."
+                ),
                 aspects={
                     "Brand": ("Lenovo",),
-                    "RAM Size": ("16 GB",),
-                    "SSD Capacity": ("512 GB",),
+                    "RAM Size": ("16 GB LPDDR5 (soldada)",),
+                    "SSD Capacity": ("512 GB M.2 NVMe (substituível / permite upgrade)",),
                     "Screen Size": ("14 in",),
-                    "Processor": ("AMD Ryzen 7",),
+                    "Processor": ("AMD Ryzen 7 7730U",),
+                    "Battery": ("56.6 Wh integrada (não removível)",),
+                    "Ports": ("2x USB-C, 2x USB-A 3.2, HDMI 1.4, leitor MicroSD",),
+                    "Manufacturer Warranty": ("1 ano Lenovo limitada",),
                 },
                 item_web_url="https://www.ebay.com/itm/110000000101",
                 seller=SellerInfo(username="tech_direct_us", feedback_percentage=Decimal("99.4"), feedback_score=4820),
@@ -273,12 +280,19 @@ def _demo_catalog() -> dict[str, tuple[Candidate, ...]]:
                 brand="Lenovo",
                 model="IdeaPad Slim 5",
                 categories=("Laptops & Netbooks", "notebook"),
+                short_description=(
+                    "Chassi de alumínio leve (1,46 kg), slot SSD M.2 2242/2280 PCIe 4.0 substituível (permite upgrade de SSD até 1 TB), "
+                    "memória LPDDR5 soldada, bateria interna integrada de 56,6 Wh (não removível) com recarga rápida USB-C 65W."
+                ),
                 aspects={
                     "Brand": ("Lenovo",),
-                    "RAM Size": ("16 GB",),
-                    "SSD Capacity": ("512 GB",),
+                    "RAM Size": ("16 GB LPDDR5 (soldada)",),
+                    "SSD Capacity": ("512 GB M.2 NVMe (substituível / permite upgrade)",),
                     "Screen Size": ("14 in",),
-                    "Processor": ("AMD Ryzen 7",),
+                    "Processor": ("AMD Ryzen 7 7730U",),
+                    "Battery": ("56.6 Wh integrada (não removível)",),
+                    "Ports": ("2x USB-C, 2x USB-A 3.2, HDMI 1.4, leitor MicroSD",),
+                    "Manufacturer Warranty": ("1 ano Lenovo limitada",),
                 },
                 item_web_url="https://www.ebay.com/itm/110000000102",
                 seller=SellerInfo(username="laptop_outlet_ny", feedback_percentage=Decimal("98.6"), feedback_score=1950),
@@ -295,12 +309,19 @@ def _demo_catalog() -> dict[str, tuple[Candidate, ...]]:
                 brand="Dell",
                 model="Inspiron 15 3530",
                 categories=("Laptops & Netbooks", "notebook"),
+                short_description=(
+                    "Permite upgrade tanto de memória RAM (2 slots SO-DIMM até 32 GB) quanto de SSD M.2 NVMe. "
+                    "Bateria interna de 41 Wh não removível pelo usuário externo, teclado numérico completo."
+                ),
                 aspects={
                     "Brand": ("Dell",),
-                    "RAM Size": ("16 GB",),
-                    "SSD Capacity": ("512 GB",),
+                    "RAM Size": ("16 GB DDR4 (2 slots SO-DIMM expansível)",),
+                    "SSD Capacity": ("512 GB M.2 PCIe NVMe (permite upgrade)",),
                     "Screen Size": ("15.6 in",),
-                    "Processor": ("Intel Core i7",),
+                    "Processor": ("Intel Core i7-1355U",),
+                    "Battery": ("41 Wh interna (não removível)",),
+                    "Ports": ("USB-C, 2x USB-A, HDMI 1.4, leitor SD",),
+                    "Manufacturer Warranty": ("1 ano Dell",),
                 },
                 item_web_url="https://www.ebay.com/itm/110000000103",
                 seller=SellerInfo(username="dell_authorized_reseller", feedback_percentage=Decimal("99.1"), feedback_score=9100),

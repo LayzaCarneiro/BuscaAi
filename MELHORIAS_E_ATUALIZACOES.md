@@ -118,6 +118,13 @@ Liberada a busca inteligente para **qualquer categoria de produto** na eBay Brow
   - Nos cards de recomendação (`components.py`), os fatos verificados do produto são conectados diretamente ao objetivo pedido (ex.: *"Boa escolha para programar e jogar: já traz 16 GB de RAM e SSD de 512 GB"*) junto de notas honestas de transparência (ex.: alerta sobre placa integrada vs. dedicada ou frete à parte).
 - **Redução da fadiga de decisão (Problema 1 e 3):**
   - Adicionada faixa enxuta **"💡 Para decidir sem dúvida"** no topo de `results_panel` comparando a melhor escolha geral (#1) com a alternativa mais econômica aprovada.
+- **Agente Conversacional com Function Calling / Tool Use (Sprint 4 — `src/buscai/advisor/agent_tools.py`):**
+  - Declaração oficial de ferramentas Gemini (`buscar_catalogo`, `comparar_produtos`, `consultar_ficha_produto`) com fallback determinístico idêntico no Modo Demo (0 consumo de cota) e tratamento nativo de pedidos vagos (*"quero um presente pro meu pai"*).
+- **RAG Conversacional / FAQ Técnico do Produto com Trava Anti-Alucinação (Sprint 5 & 6 — `src/buscai/advisor/rag_qa.py`):**
+  - Exposição de `aspects` e `short_description` em `RankedOfferSchema`, enriquecimento `getItem` sob demanda no modo ao vivo e trava pré-LLM garantindo que detalhes omitidos pelo vendedor jamais sejam inventados pelo modelo.
+  - Painel limpo na tela de resultados (**Tira-Dúvidas do Produto & Comparador**) + gaveta opcional de ficha oficial do anúncio.
+- **Explicador LLM ancorado nos fatores reais do ranking + Diagrama consolidado (`README.md`):**
+  - Geração de parecer natural via Gemini estritamente sobre `ScoreBreakdown` e especificações verificadas + suíte automatizada dedicada em `tests/test_rag_and_function_calling.py`.
 
 
 

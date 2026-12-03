@@ -696,10 +696,12 @@ def _build_honest_tradeoff(
     return None
 
 
-def _build_decision_guide_banner(all_groups: list[Any]) -> str:
+def _build_decision_guide_banner(all_groups: list[Any], *, ai_summary: str | None = None) -> str:
     """Faixa enxuta no topo dos resultados para eliminar fadiga de decisão em segundos."""
     if not all_groups:
         return ""
+    if ai_summary and ai_summary.strip():
+        return f'<div class="decision-guide">💡 <b>Parecer do Assistente:</b> {_text(ai_summary.strip())}</div>'
     top = all_groups[0]
     top_name = _short_product_name(str(getattr(top, "canonical_title", "Opção #1")))
     top_price = effective_group_price_brl(top)
@@ -800,6 +802,34 @@ def _build_offers_drawer(offers: list[Any]) -> str:
     return (
         f'<details class="retro-details">'
         f"<summary>▸ Comparar as {len(offers)} ofertas deste produto</summary>"
+        f'<div class="details-box">{"".join(rows)}</div>'
+        f"</details>"
+    )
+
+
+def _build_specs_drawer(rep: Any) -> str:
+    """Gaveta discreta com as especificações oficiais do anúncio (quando disponíveis)."""
+    if rep is None:
+        return ""
+    raw_aspects = getattr(rep, "aspects", None)
+    if not isinstance(raw_aspects, dict) or not raw_aspects:
+        return ""
+    rows: list[str] = []
+    for k, vals in list(raw_aspects.items())[:8]:
+        if isinstance(vals, (list, tuple)) and vals:
+            rows.append(
+                f'<div class="crit-mini-row">'
+                f"<span><b>{_text(str(k))}:</b></span>"
+                f"<span>{_text(', '.join(str(v) for v in vals))}</span></div>"
+            )
+    short_desc = getattr(rep, "short_description", None)
+    if isinstance(short_desc, str) and short_desc.strip():
+        rows.append(f'<div class="crit-mini-row"><span>{_text(short_desc.strip())}</span><span></span></div>')
+    if not rows:
+        return ""
+    return (
+        f'<details class="retro-details">'
+        f"<summary>▸ Ficha do anúncio</summary>"
         f'<div class="details-box">{"".join(rows)}</div>'
         f"</details>"
     )
@@ -924,6 +954,7 @@ def ranked_group_row(
     )
 
     xray_html = _build_xray_drawer(group, score_pct)
+    specs_html = _build_specs_drawer(rep)
     offers_html = _build_offers_drawer(offers)
     card_cls = "prod top-pick" if is_top else "prod"
 
@@ -938,7 +969,7 @@ def ranked_group_row(
             <div class="prod-title">{title_inner}</div>
             {meta_line}
             {highlights_html}
-            <div style="display:flex;gap:14px;flex-wrap:wrap">{xray_html}{offers_html}</div>
+            <div style="display:flex;gap:14px;flex-wrap:wrap">{xray_html}{specs_html}{offers_html}</div>
           </div>
           <div class="prod-price">
             <div class="price">{_text(main_price)}</div>
@@ -968,6 +999,7 @@ def results_panel(
     all_groups: list[Any] | None = None,
     user_query: str | None = None,
     applied_budget_brl: Decimal | None = None,
+    ai_summary: str | None = None,
 ) -> str:
     del rejected_count, warnings
     meta_parts = [_plural(count, "produto", "produtos")]
@@ -982,7 +1014,7 @@ def results_panel(
     )
 
     guide_source = all_groups if all_groups is not None else page_groups
-    guide_html = _build_decision_guide_banner(guide_source) if page_groups else ""
+    guide_html = _build_decision_guide_banner(guide_source, ai_summary=ai_summary) if page_groups else ""
 
     banner_html = ""
     if relaxations:
@@ -1062,4 +1094,44 @@ def search_summary_box(
     return _h(
         f'<div class="crit"><div class="crit-h">Resumo da Busca</div>'
         f'<div class="crit-body">{body}{foot}</div></div>'
+    )
+
+
+def rag_answer_box(
+    *,
+    product_title: str,
+    question: str,
+    answer: str,
+    grounded: bool,
+) -> str:
+    """Caixa de resposta do Tira-Dúvidas Técnico RAG com selo explícito de fidelidade."""
+    seal = (
+        '<span class="badge-inline">✔ Confirmado na ficha do anúncio</span>'
+        if grounded
+        else '<span class="badge-inline partial">! Não informado pelo vendedor (zero invenção)</span>'
+    )
+    short_p = _short_product_name(product_title, 56)
+    return _h(
+        f"""
+        <div class="rag-answer">
+          <div class="rag-answer-head">
+            <b>{_text(short_p)}</b>
+            {seal}
+          </div>
+          <div class="rag-q">Pergunta: <i>"{_text(question)}"</i></div>
+          <div class="rag-a">{_text(answer)}</div>
+        </div>
+        """
+    )
+
+
+def comparison_answer_box(comparison_text: str) -> str:
+    """Caixa limpa para exibir a comparação lado a lado de dois produtos."""
+    return _h(
+        f"""
+        <div class="rag-answer">
+          <div class="rag-answer-head"><b>⚖ Comparação Lado a Lado</b></div>
+          <div class="rag-a">{_text(comparison_text)}</div>
+        </div>
+        """
     )

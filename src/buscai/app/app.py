@@ -24,6 +24,8 @@ for _candidate_path in (str(_SRC_DIR), str(_APP_DIR)):
 from buscai.app.service.agent_gateway import (  # noqa: E402
     GatewayMode,
     ask_agent,
+    ask_product_rag_gateway,
+    compare_products_gateway,
     inspect_gateway_status,
     verify_admin_passcode,
 )
@@ -139,6 +141,9 @@ def init_state() -> None:
     ss.setdefault("mode_override", None)
     ss.setdefault("admin_unlocked", False)
     ss.setdefault("admin_error", None)
+    ss.setdefault("ai_summary", None)
+    ss.setdefault("rag_qa_result", None)
+    ss.setdefault("cmp_result", None)
 
     status = inspect_gateway_status(mode_override=ss.mode_override)
     ss.mode_label = status.mode_label
@@ -165,6 +170,9 @@ def reset_conversation() -> None:
     ss.filter_error = None
     ss.filter_nonce += 1
     ss.result_page = 1
+    ss.ai_summary = None
+    ss.rag_qa_result = None
+    ss.cmp_result = None
 
 
 def md(markup: str) -> None:
@@ -343,12 +351,15 @@ def process_pending() -> None:
 
     user_msg = ss.pending_user_text or (ss.messages[-1]["text"] if ss.messages else "")
     profile_arg = None if ss.selected_profile == "auto" else ss.selected_profile
+    current_sr = extract_search_response(ss.search_result)
+    active_prods = list(current_sr.products) if current_sr is not None else None
 
     reply = ask_agent(
         user_msg,
         conversation_history=ss.llm_history,
         budget_brl=ss.pending_budget,
         profile_id=profile_arg,
+        active_products=active_prods,
         mode_override=ss.mode_override,
     )
     ss.awaiting_agent = False
@@ -367,6 +378,9 @@ def process_pending() -> None:
     if reply.kind == "results" and reply.payload is not None:
         ss.search_result = reply.payload
         ss.last_user_query = user_msg
+        ss.ai_summary = reply.ai_summary
+        ss.rag_qa_result = None
+        ss.cmp_result = None
         ss.filters = {"min": None, "max": None}
         ss.filter_error = None
         ss.result_page = 1
@@ -598,9 +612,93 @@ def render_results_window(
                 all_groups=visible_groups,
                 user_query=ss.last_user_query,
                 applied_budget_brl=applied_budget_brl,
+                ai_summary=ss.ai_summary,
             )
         )
         render_pagination(page, total_pages, offset + 1 if count else 0, offset + len(chunk), count)
+
+
+def render_product_advisor_tools(visible_groups: list[Any]) -> None:
+    """Painel limpo para Tira-Dúvidas Técnico (RAG) e Comparação Lado a Lado sem poluir os cards."""
+    if not visible_groups:
+        return
+    ss = st.session_state
+    indices = list(range(len(visible_groups)))
+
+    def _fmt_opt(i: int) -> str:
+        title = str(getattr(visible_groups[i], "canonical_title", f"Produto {i + 1}"))
+        short = title if len(title) <= 58 else title[:55].rsplit(" ", 1)[0] + "..."
+        return f"#{i + 1} — {short}"
+
+    with st.container(key="painel_consultor"):
+        md(
+            c.window_header(
+                "Tira-Dúvidas do Produto & Comparador",
+                "Respostas fiéis à ficha oficial do anúncio",
+            )
+        )
+        md(
+            '<div class="advisor-note">Ficou com dúvida sobre compatibilidade, upgrade, bateria ou frete de algum item? '
+            "Selecione abaixo para consultar apenas os dados oficiais do anúncio (sem respostas inventadas):</div>"
+        )
+        with st.form("form_rag_produto", clear_on_submit=False):
+            r_col_sel, r_col_q, r_col_btn = st.columns([1.9, 2.8, 1.0], vertical_alignment="bottom", gap="small")
+            chosen_idx = r_col_sel.selectbox(
+                "Produto para tirar dúvida",
+                options=indices,
+                format_func=_fmt_opt,
+                key="sel_rag_prod",
+            )
+            rag_q = r_col_q.text_input(
+                "Sua dúvida sobre este item",
+                placeholder="Ex.: permite upgrade de SSD M.2? A bateria é removível?",
+            )
+            rag_sent = r_col_btn.form_submit_button("Perguntar", use_container_width=True)
+
+        if rag_sent and rag_q.strip():
+            qa_res = ask_product_rag_gateway(
+                rag_q.strip(),
+                visible_groups[chosen_idx],
+                mode_override=ss.mode_override,
+            )
+            ss.rag_qa_result = {
+                "product_title": qa_res.product_title,
+                "question": qa_res.question,
+                "answer": qa_res.answer,
+                "grounded": qa_res.grounded_in_evidence,
+            }
+
+        if ss.rag_qa_result:
+            md(
+                c.rag_answer_box(
+                    product_title=ss.rag_qa_result["product_title"],
+                    question=ss.rag_qa_result["question"],
+                    answer=ss.rag_qa_result["answer"],
+                    grounded=bool(ss.rag_qa_result["grounded"]),
+                )
+            )
+
+        if len(visible_groups) >= 2:
+            with st.form("form_comparar_produtos"):
+                c_col_a, c_col_b, c_col_btn = st.columns([2.1, 2.1, 1.0], vertical_alignment="bottom", gap="small")
+                idx_a = c_col_a.selectbox("Comparar opção A", options=indices, index=0, format_func=_fmt_opt, key="cmp_a")
+                idx_b = c_col_b.selectbox(
+                    "com opção B",
+                    options=indices,
+                    index=1 if len(indices) > 1 else 0,
+                    format_func=_fmt_opt,
+                    key="cmp_b",
+                )
+                cmp_sent = c_col_btn.form_submit_button("⚖ Comparar", use_container_width=True)
+
+            if cmp_sent:
+                if idx_a == idx_b:
+                    ss.cmp_result = "Selecione dois produtos diferentes para comparar lado a lado."
+                else:
+                    ss.cmp_result = compare_products_gateway(visible_groups[idx_a], visible_groups[idx_b])
+
+            if ss.cmp_result:
+                md(c.comparison_answer_box(ss.cmp_result))
 
 
 def render_results() -> None:
@@ -629,6 +727,7 @@ def render_results() -> None:
         render_filters(search_resp, applied_budget)
     with right:
         render_results_window(search_resp, sorted_groups, applied_budget_brl=applied_budget)
+        render_product_advisor_tools(sorted_groups)
     render_page_footer()
 
 
