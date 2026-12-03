@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 380" width="1920" height="380" role="img" aria-label="BuscaAI — Guia de Compras Inteligente">
+  <defs>
+    <linearGradient id="navyBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#000080"/>
+      <stop offset="65%" stop-color="#0A246A"/>
+      <stop offset="100%" stop-color="#1E4DB7"/>
+    </linearGradient>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#CFCBB8"/>
+    </pattern>
+  </defs>
+
+  <!-- Outer Classic Bevel Window -->
+  <rect x="0" y="0" width="1920" height="380" fill="#EAE8DC"/>
+  <rect x="6" y="6" width="1908" height="368" fill="#F4F2E8" stroke="#000080" stroke-width="4"/>
+  <rect x="10" y="58" width="1900" height="312" fill="url(#dotGrid)" opacity="0.75"/>
+
+  <!-- Classic Web 1.0 Title Bar -->
+  <rect x="8" y="8" width="1904" height="48" fill="url(#navyBar)"/>
+  <circle cx="34" cy="32" r="8" fill="#FFD43B" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="54" y="39" font-family="'Courier New', Courier, monospace" font-size="21" font-weight="700" fill="#FFFFFF" letter-spacing="0.8">http://buscaai.portal/guia-de-compras-inteligente</text>
+
+  <!-- Classic Window Control Buttons -->
+  <g transform="translate(1790, 16)">
+    <rect x="0" y="0" width="30" height="28" fill="#D4D0C8" stroke="#FFFFFF" stroke-width="2"/>
+    <line x1="7" y1="21" x2="23" y2="21" stroke="#000000" stroke-width="3"/>
+    <rect x="38" y="0" width="30" height="28" fill="#D4D0C8" stroke="#FFFFFF" stroke-width="2"/>
+    <rect x="45" y="6" width="16" height="15" fill="none" stroke="#000000" stroke-width="2.5"/>
+    <rect x="76" y="0" width="30" height="28" fill="#D4D0C8" stroke="#FFFFFF" stroke-width="2"/>
+    <line x1="83" y1="7" x2="99" y2="21" stroke="#8B0000" stroke-width="3"/>
+    <line x1="99" y1="7" x2="83" y2="21" stroke="#8B0000" stroke-width="3"/>
+  </g>
+
+  <!-- Left Pixel Shopping Cart Emblem Card -->
+  <g transform="translate(96, 94)">
+    <rect x="6" y="6" width="192" height="192" fill="#000066" opacity="0.16"/>
+    <rect x="0" y="0" width="192" height="192" fill="#FFFFFF" stroke="#000080" stroke-width="3.5"/>
+    <rect x="8" y="8" width="176" height="28" fill="#000080"/>
+    <text x="96" y="27" text-anchor="middle" font-family="'Courier New', Courier, monospace" font-size="14" font-weight="700" fill="#FFD43B">PORTAL WEB 1.0</text>
+    <!-- Pixel-art inspired cart + AI spark -->
+    <g transform="translate(36, 52)">
+      <path d="M6 14 H26 L38 72 H98 L110 30 H32" fill="#FFF3BF" stroke="#000080" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/>
+      <line x1="48" y1="45" x2="92" y2="45" stroke="#000080" stroke-width="4"/>
+      <line x1="52" y1="59" x2="88" y2="59" stroke="#000080" stroke-width="4"/>
+      <circle cx="46" cy="92" r="10" fill="#D9480F" stroke="#000080" stroke-width="4"/>
+      <circle cx="90" cy="92" r="10" fill="#D9480F" stroke="#000080" stroke-width="4"/>
+      <!-- AI Spark -->
+      <polygon points="98,2 103,14 115,19 103,24 98,36 93,24 81,19 93,14" fill="#F59F00" stroke="#000080" stroke-width="2.5"/>
+    </g>
+    <rect x="20" y="156" width="152" height="24" fill="#E7F5FF" stroke="#000080" stroke-width="1.8"/>
+    <text x="96" y="173" text-anchor="middle" font-family="Verdana, Geneva, sans-serif" font-size="12" font-weight="700" fill="#000080">RANKING REAL</text>
+  </g>
+
+  <!-- Center Brand Title & Slogan -->
+  <g transform="translate(332, 118)">
+    <!-- NOVO! Retro Tag -->
+    <rect x="0" y="-26" width="96" height="28" fill="#D9480F" stroke="#000080" stroke-width="2"/>
+    <text x="48" y="-7" text-anchor="middle" font-family="Verdana, Geneva, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">★ NOVO!</text>
+    <text x="112" y="-7" font-family="'Courier New', Courier, monospace" font-size="17" font-weight="700" fill="#3B3A36">SISTEMA SEMÂNTICO DE RECOMENDAÇÃO</text>
+
+    <!-- Main Logo -->
+    <text x="0" y="68" font-family="Georgia, 'Times New Roman', serif" font-size="84" font-weight="700" fill="#000080" letter-spacing="-1">Busca</text>
+    <rect x="238" y="8" width="112" height="74" fill="#FFD43B" stroke="#000080" stroke-width="3.5"/>
+    <text x="294" y="66" text-anchor="middle" font-family="'Courier New', Courier, monospace" font-size="64" font-weight="700" fill="#000080">AI</text>
+
+    <text x="374" y="42" font-family="Verdana, Geneva, sans-serif" font-size="28" font-weight="700" fill="#1F2933">Guia de Compras Inteligente</text>
+    <text x="374" y="74" font-family="Georgia, 'Times New Roman', serif" font-style="italic" font-size="25" fill="#8B3A00">“Busca inteligente. Escolhas melhores.”</text>
+
+    <!-- Feature Pills -->
+    <g transform="translate(0, 106)">
+      <rect x="0" y="0" width="275" height="44" fill="#FFFFFF" stroke="#000080" stroke-width="2.5"/>
+      <rect x="0" y="0" width="8" height="44" fill="#000080"/>
+      <text x="22" y="28" font-family="Verdana, Geneva, sans-serif" font-size="16" font-weight="700" fill="#000080">💬 Chat + Busca ao Vivo</text>
+
+      <rect x="295" y="0" width="290" height="44" fill="#FFFFFF" stroke="#000080" stroke-width="2.5"/>
+      <rect x="295" y="0" width="8" height="44" fill="#2B8A3E"/>
+      <text x="317" y="28" font-family="Verdana, Geneva, sans-serif" font-size="16" font-weight="700" fill="#1B4332">⚖ Comparador SxS Visual</text>
+
+      <rect x="605" y="0" width="335" height="44" fill="#FFFFFF" stroke="#000080" stroke-width="2.5"/>
+      <rect x="605" y="0" width="8" height="44" fill="#D9480F"/>
+      <text x="627" y="28" font-family="Verdana, Geneva, sans-serif" font-size="16" font-weight="700" fill="#7F2704">🔎 RAG sem Invenção de Dados</text>
+
+      <rect x="960" y="0" width="305" height="44" fill="#FFF9DB" stroke="#000080" stroke-width="2.5"/>
+      <rect x="960" y="0" width="8" height="44" fill="#F08C00"/>
+      <text x="982" y="28" font-family="Verdana, Geneva, sans-serif" font-size="16" font-weight="700" fill="#5C3C00">🏆 Score Explicável 0–100</text>
+    </g>
+  </g>
+</svg>

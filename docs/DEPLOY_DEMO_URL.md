@@ -16,13 +16,13 @@ O repositório já está 100% preparado para gerar uma **URL pública gratuita e
 4. Clique em **Deploy!**
 
 > **Pronto!** Mesmo sem configurar nenhuma chave ainda, o site já sobe funcionando no **Modo Demo** (catálogo demonstrativo realista passando pelo grafo real de validação e explicabilidade, consumindo **0 requisições** da eBay e do Gemini).  
-> O Streamlit Cloud detecta automaticamente o arquivo leve [`src/buscai/app/requirements.txt`](src/buscai/app/requirements.txt) (que usa `fastembed` ONNX ~150 MB RAM em vez de PyTorch pesado, cabendo com folga no plano gratuito).
+> O Streamlit Cloud detecta automaticamente o arquivo leve [`src/buscai/app/requirements.txt`](../src/buscai/app/requirements.txt) (que usa `fastembed` ONNX ~150 MB RAM em vez de PyTorch pesado, cabendo com folga no plano gratuito).
 
 ---
 
 ## 2. Configurar a Flag e as Chaves (para ligar a API Real quando quiser)
 
-No painel do seu app no Streamlit Cloud, clique em **⋮ (Manage app) -> Settings -> Secrets** e cole o modelo abaixo (baseado em [`src/buscai/app/secrets.toml.example`](src/buscai/app/secrets.toml.example)) preenchendo suas chaves reais:
+No painel do seu app no Streamlit Cloud, clique em **⋮ (Manage app) -> Settings -> Secrets** e cole o modelo abaixo (baseado em [`src/buscai/app/secrets.toml.example`](../src/buscai/app/secrets.toml.example)) preenchendo suas chaves reais:
 
 ```toml
 # FLAG GLOBAL DO SITE PÚBLICO:
