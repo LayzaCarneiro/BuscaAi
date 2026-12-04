@@ -8,7 +8,7 @@ Guia prático de operação em produção para o serviço HTTP **BUSCAAI** (`bus
 ## 1. Inicialização e Encerramento
 
 ### 1.1 Inicialização padrão (Contêiner)
-- Comando de entrada definido no [`Dockerfile`](Dockerfile):
+- Comando de entrada definido no [`Dockerfile`](../Dockerfile):
   ```bash
   uvicorn buscai.api.app:app --host 0.0.0.0 --port 8000 --workers 1 --proxy-headers
   ```
