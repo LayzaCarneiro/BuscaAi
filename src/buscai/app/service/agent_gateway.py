@@ -50,10 +50,11 @@ from buscai.orchestration import (
     ExecutionStatus,
     OrchestrationDependencies,
     SearchOrchestrator,
+    StepProgressCallback,
     TracingPolicyViolationError,
     ensure_tracing_disabled,
 )
-from buscai.pricing import CurrencyConverter, FixedEnvExchangeRateProvider
+from buscai.pricing import CurrencyConverter, build_exchange_rate_provider
 from buscai.ranking.pipeline import RankingPipeline
 from buscai.search.ebay_auth import EbayOAuthClient
 from buscai.search.ebay_backend import EbayLiveBackend
@@ -147,6 +148,8 @@ class _DirectRuntimeCache:
             settings.ebay_marketplace_id,
             settings.ebay_daily_quota_limit,
             settings.usd_brl_rate,
+            settings.usd_brl_ptax_enabled,
+            settings.usd_brl_ptax_ttl_seconds,
             settings.embedding_model_name,
             settings.embedding_backend,
         )
@@ -156,7 +159,12 @@ class _DirectRuntimeCache:
 
             self.close_unlocked()
             logger = configure_logging(settings.log_level, logger_name="buscai.ui")
-            converter = CurrencyConverter(FixedEnvExchangeRateProvider.from_settings(settings))
+            rate_provider = build_exchange_rate_provider(
+                settings,
+                allow_live_ptax=True,
+                logger=logger,
+            )
+            converter = CurrencyConverter(rate_provider)
             registry = load_default_registry()
             quota_guard = QuotaGuard(daily_limit=settings.ebay_daily_quota_limit, logger=logger)
             oauth_client = EbayOAuthClient.from_settings(settings, logger=logger)
@@ -191,6 +199,8 @@ class _DirectRuntimeCache:
             self._converter = converter
             self._search_backend = ebay_backend
             self._closables = [ebay_backend, oauth_client]
+            if hasattr(rate_provider, "close"):
+                self._closables.append(rate_provider)
             self._fingerprint = fp
             return self._orchestrator, self._converter
 
@@ -439,6 +449,16 @@ def _normalize_inputs(
     return message, validated_history
 
 
+def _notify_step(
+    on_step: StepProgressCallback | None,
+    step_code: str,
+    label: str,
+) -> None:
+    if on_step is not None:
+        with suppress(Exception):
+            on_step(step_code, label)
+
+
 def _call_http_api(
     request_payload: ChatRequest,
     *,
@@ -446,6 +466,7 @@ def _call_http_api(
     env: Mapping[str, str],
     mode_label: str,
     http_client: httpx.Client | None = None,
+    on_step: StepProgressCallback | None = None,
 ) -> AgentReply:
     base_url = (env.get("BUSCAAI_API_URL") or "http://127.0.0.1:8000").strip().rstrip("/")
     if not base_url.startswith(("http://", "https://")):
@@ -473,6 +494,7 @@ def _call_http_api(
         "X-Request-ID": f"ui-{uuid.uuid4().hex[:12]}",
     }
     body = request_payload.model_dump(mode="json", exclude_none=True)
+    _notify_step(on_step, "search_products", "Consultando ofertas ao vivo e validando critérios na API")
 
     try:
         if http_client is not None:
@@ -487,6 +509,8 @@ def _call_http_api(
             mode="api",
             mode_label=mode_label,
         )
+
+    _notify_step(on_step, "rank_candidates", "Organizando notas (0–100) e recomendações")
 
     if resp.status_code == 200:
         chat_resp = ChatResponse.model_validate(resp.json())
@@ -509,6 +533,7 @@ def _run_orchestrator_turn(
     *,
     mode: GatewayMode,
     mode_label: str,
+    on_step: StepProgressCallback | None = None,
 ) -> AgentReply:
     try:
         ensure_tracing_disabled()
@@ -535,6 +560,7 @@ def _run_orchestrator_turn(
         limit=retrieval_limit,
         request_id=request_id,
         conversation_history=sanitized_history,
+        on_step=on_step,
     )
 
     if result.status == ExecutionStatus.ERROR:
@@ -569,12 +595,14 @@ def ask_product_rag_gateway(
     mode_override: GatewayMode | None = None,
     environ: Mapping[str, str] | None = None,
     genai_client: Any | None = None,
+    on_step: StepProgressCallback | None = None,
 ) -> ProductQAResult:
     """Executa o Tira-Dúvidas Técnico RAG sobre um produto (com enriquecimento getItem sob demanda no modo real)."""
     env = _load_effective_environ(environ)
     settings = load_settings(environ=env)
     mode, _ = resolve_gateway_mode(settings, mode_override=mode_override, environ=env)
 
+    _notify_step(on_step, "rag_lookup", "Consultando ficha técnica oficial do anúncio")
     enriched = None
     gemini_key: str | None = None
     if mode == "direct" and settings.is_gemini_configured:
@@ -588,6 +616,7 @@ def ask_product_rag_gateway(
                     live_backend = _DIRECT_RUNTIME.get_live_backend(settings)
                     enriched = live_backend.get_item_details(item_id)
 
+    _notify_step(on_step, "rag_verify", "Verificando evidências oficiais sem inventar dados")
     return answer_product_question(
         question,
         group_or_offer,
@@ -615,6 +644,7 @@ def ask_agent(
     environ: Mapping[str, str] | None = None,
     http_client: httpx.Client | None = None,
     genai_client: Any | None = None,
+    on_step: StepProgressCallback | None = None,
 ) -> AgentReply:
     """Executa um turno do Agente Orquestrador (Function Calling: buscar, comparar ou FAQ RAG)."""
     env = _load_effective_environ(environ)
@@ -645,6 +675,8 @@ def ask_agent(
         if mode == "direct" and settings.is_gemini_configured and settings.gemini_api_key
         else None
     )
+    if mode in ("direct", "api"):
+        _notify_step(on_step, "prepare_intent_and_plan", "Interpretando seu pedido e critérios técnicos")
     decision = route_turn_with_function_calling(
         message,
         active_list,
@@ -710,6 +742,7 @@ def ask_agent(
             mode_override=mode_override,
             environ=env,
             genai_client=genai_client,
+            on_step=on_step,
         )
         return AgentReply(
             kind="tool_answer",
@@ -739,6 +772,7 @@ def ask_agent(
             env=env,
             mode_label=mode_label,
             http_client=http_client,
+            on_step=on_step,
         )
 
     if mode == "direct":
@@ -762,12 +796,14 @@ def ask_agent(
                 chat_request,
                 mode="direct",
                 mode_label=mode_label,
+                on_step=on_step,
             )
             if (
                 base_reply.kind == "results"
                 and base_reply.payload is not None
                 and base_reply.payload.search_results is not None
             ):
+                _notify_step(on_step, "explain_results", "Preparando parecer sincero sobre as melhores opções")
                 llm_note = generate_grounded_ranking_summary(
                     effective_msg,
                     base_reply.payload.search_results.products,
@@ -804,6 +840,7 @@ def ask_agent(
         chat_request,
         mode="demo",
         mode_label=mode_label,
+        on_step=on_step,
     )
     ai_note: str | None = None
     if (

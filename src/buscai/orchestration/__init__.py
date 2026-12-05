@@ -1,8 +1,10 @@
 """Stage 7 thin LangGraph orchestration package (D7)."""
 
 from .graph import (
+    ORCHESTRATION_STAGE_LABELS,
     TRACING_ENV_VARS,
     SearchOrchestrator,
+    StepProgressCallback,
     TracingPolicyViolationError,
     build_search_graph,
     ensure_tracing_disabled,
@@ -32,12 +34,14 @@ from .state import (
 
 __all__ = [
     "ExecutionStatus",
+    "ORCHESTRATION_STAGE_LABELS",
     "OrchestrationDependencies",
     "OrchestrationError",
     "OrchestrationMetrics",
     "OrchestrationResult",
     "SearchGraphState",
     "SearchOrchestrator",
+    "StepProgressCallback",
     "TRACING_ENV_VARS",
     "TracingPolicyViolationError",
     "build_search_graph",
