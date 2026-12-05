@@ -145,6 +145,7 @@ def init_state() -> None:
     ss.setdefault("ai_summary", None)
     ss.setdefault("rag_qa_result", None)
     ss.setdefault("cmp_result", None)
+    ss.setdefault("last_executed_steps", [])
 
     status = inspect_gateway_status(mode_override=ss.mode_override)
     ss.mode_label = status.mode_label
@@ -303,7 +304,22 @@ def render_assistant(
     with st.container(key=container_key):
         header_sub = None if compact else c.SLOGAN
         md(c.window_header("💬 Seu Chat Contínuo" if compact else "Assistente de Compras", header_sub))
-        md(c.chat_log(ss.messages, typing=busy))
+        status_now = inspect_gateway_status(mode_override=ss.mode_override)
+        is_live_mode = status_now.effective_mode in ("direct", "api")
+        init_prog = (
+            {"active_step": "prepare_intent_and_plan", "completed_steps": []}
+            if (busy and is_live_mode)
+            else None
+        )
+        chat_slot = st.empty()
+        chat_slot.markdown(
+            c.chat_log(ss.messages, typing=busy, live_progress=init_prog),
+            unsafe_allow_html=True,
+        )
+        if busy:
+            ss["_active_chat_slot"] = chat_slot
+        else:
+            ss.pop("_active_chat_slot", None)
 
         with st.form("form_busca", clear_on_submit=True):
             profile_codes = [code for code, _ in PROFILE_OPTIONS]
@@ -383,6 +399,28 @@ def process_pending() -> None:
     current_sr = extract_search_response(ss.search_result)
     active_prods = list(current_sr.products) if current_sr is not None else None
 
+    status_now = inspect_gateway_status(mode_override=ss.mode_override)
+    is_live_mode = status_now.effective_mode in ("direct", "api")
+    chat_slot = ss.pop("_active_chat_slot", None)
+    seen_steps: list[str] = []
+
+    def _on_step(step_code: str, label: str) -> None:
+        if not seen_steps or seen_steps[-1] != step_code:
+            seen_steps.append(step_code)
+        if is_live_mode and chat_slot is not None:
+            chat_slot.markdown(
+                c.chat_log(
+                    ss.messages,
+                    typing=True,
+                    live_progress={
+                        "active_step": step_code,
+                        "completed_steps": seen_steps[:-1],
+                        "active_label": label,
+                    },
+                ),
+                unsafe_allow_html=True,
+            )
+
     reply = ask_agent(
         user_msg,
         conversation_history=ss.llm_history,
@@ -390,7 +428,9 @@ def process_pending() -> None:
         profile_id=profile_arg,
         active_products=active_prods,
         mode_override=ss.mode_override,
+        on_step=_on_step,
     )
+    ss.last_executed_steps = list(seen_steps)
     ss.awaiting_agent = False
     ss.pending_user_text = ""
     ss.mode_label = reply.mode_label
@@ -650,11 +690,27 @@ def render_product_advisor_tools(visible_groups: list[Any]) -> None:
             rag_sent = r_col_btn.form_submit_button("Perguntar", use_container_width=True)
 
         if rag_sent and rag_q.strip():
+            rag_live = inspect_gateway_status(mode_override=ss.mode_override).effective_mode in ("direct", "api")
+            rag_slot = st.empty() if rag_live else None
+            rag_seen: list[str] = []
+
+            def _on_rag_step(step_code: str, label: str) -> None:
+                if not rag_seen or rag_seen[-1] != step_code:
+                    rag_seen.append(step_code)
+                if rag_slot is not None:
+                    rag_slot.markdown(
+                        f'<div class="rag-live-slot">{c.live_step_progress_html(step_code, rag_seen[:-1], active_label=label)}</div>',
+                        unsafe_allow_html=True,
+                    )
+
             qa_res = ask_product_rag_gateway(
                 rag_q.strip(),
                 visible_groups[chosen_idx],
                 mode_override=ss.mode_override,
+                on_step=_on_rag_step,
             )
+            if rag_slot is not None:
+                rag_slot.empty()
             ss.rag_qa_result = {
                 "product_title": qa_res.product_title,
                 "question": qa_res.question,

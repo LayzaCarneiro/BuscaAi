@@ -450,7 +450,81 @@ def window_header(title: str, meta: str | None = None) -> str:
     return f'<div class="win-h"><span>{_text(title)}</span>{right}</div>'
 
 
-def chat_log(messages: list[dict[str, str]], typing: bool = False) -> str:
+LIVE_SEARCH_STEPS: tuple[tuple[str, str], ...] = (
+    ("prepare_intent_and_plan", "Interpretando seu pedido e critérios técnicos"),
+    ("search_products", "Buscando ofertas ao vivo e câmbio PTAX"),
+    ("process_semantics", "Unificando anúncios repetidos por semântica"),
+    ("validate_candidates", "Filtrando pegadinhas, defeitos e orçamento"),
+    ("rank_candidates", "Calculando notas (0–100) e preparando parecer"),
+)
+
+LIVE_RAG_STEPS: tuple[tuple[str, str], ...] = (
+    ("rag_lookup", "Consultando ficha técnica oficial do anúncio"),
+    ("rag_verify", "Verificando evidências oficiais sem inventar dados"),
+)
+
+
+def live_step_progress_html(
+    active_step: str,
+    completed_steps: list[str] | tuple[str, ...] | set[str] = (),
+    *,
+    active_label: str | None = None,
+) -> str:
+    """Renderiza painel retrô estilo anos 2000 com barra segmentada e etapas ao vivo."""
+    is_rag = active_step in {"rag_lookup", "rag_verify"}
+    plan = LIVE_RAG_STEPS if is_rag else LIVE_SEARCH_STEPS
+    mapped_active = "rank_candidates" if active_step == "explain_results" else active_step
+    plan_codes = [code for code, _ in plan]
+
+    active_idx = plan_codes.index(mapped_active) if mapped_active in plan_codes else 0
+    done_set = set(completed_steps)
+    for prior_code in plan_codes[:active_idx]:
+        done_set.add(prior_code)
+
+    total = len(plan)
+    step_num = min(active_idx + 1, total)
+    total_blocks = 10
+    filled_blocks = max(1, round((step_num / total) * total_blocks))
+    segs = "".join(
+        f'<i class="lp-seg{" on" if b < filled_blocks else ""}"></i>'
+        for b in range(total_blocks)
+    )
+
+    step_rows: list[str] = []
+    for idx, (code, default_text) in enumerate(plan):
+        if idx == active_idx:
+            shown = active_label if (active_label and code == mapped_active) else default_text
+            step_rows.append(
+                f'<div class="lp-row curr"><span class="lp-ico">▶</span>'
+                f'<span>{_text(shown)}<span class="dots"><i></i><i></i><i></i></span></span></div>'
+            )
+        elif code in done_set or idx < active_idx:
+            step_rows.append(
+                f'<div class="lp-row done"><span class="lp-ico">✔</span>'
+                f"<span>{_text(default_text)}</span></div>"
+            )
+        else:
+            step_rows.append(
+                f'<div class="lp-row todo"><span class="lp-ico">○</span>'
+                f"<span>{_text(default_text)}</span></div>"
+            )
+
+    head_title = "Tira-dúvidas na ficha oficial" if is_rag else "Busca ao vivo em andamento"
+    return _h(
+        f'<div class="live-prog">'
+        f'<div class="lp-head"><b>{_text(head_title)}</b><span>Etapa {step_num}/{total}</span></div>'
+        f'<div class="lp-bar">{segs}</div>'
+        f'<div class="lp-list">{"".join(step_rows)}</div>'
+        f"</div>"
+    )
+
+
+def chat_log(
+    messages: list[dict[str, str]],
+    typing: bool = False,
+    *,
+    live_progress: dict[str, Any] | None = None,
+) -> str:
     rows = []
     for m in messages:
         role = "user" if m["role"] == "user" else "agent"
@@ -459,10 +533,21 @@ def chat_log(messages: list[dict[str, str]], typing: bool = False) -> str:
             f'<div class="msg {role}"><div class="bubble"><span class="who">{who}</span>{_text(m["text"])}</div></div>'
         )
     if typing:
-        rows.append(
-            f'<div class="msg agent"><div class="bubble"><span class="who">{BUSCAAI}</span>'
-            'Buscando e validando ofertas<span class="dots"><i></i><i></i><i></i></span></div></div>'
-        )
+        if live_progress and live_progress.get("active_step"):
+            prog_inner = live_step_progress_html(
+                str(live_progress["active_step"]),
+                live_progress.get("completed_steps", ()),
+                active_label=live_progress.get("active_label"),
+            )
+            rows.append(
+                f'<div class="msg agent"><div class="bubble lp-bubble"><span class="who">{BUSCAAI}</span>'
+                f"{prog_inner}</div></div>"
+            )
+        else:
+            rows.append(
+                f'<div class="msg agent"><div class="bubble"><span class="who">{BUSCAAI}</span>'
+                'Buscando e validando ofertas<span class="dots"><i></i><i></i><i></i></span></div></div>'
+            )
     if rows:
         inner = f'<div class="chat-inner">{"".join(rows)}</div>'
     else:
@@ -1150,10 +1235,24 @@ def search_summary_box(
 
     foot = ""
     if rate_info is not None and getattr(rate_info, "rate", None) is not None:
-        foot = (
-            f'<div class="crit-foot">Valores em R&#36; convertidos para referência '
-            f"(US&#36; 1 = {_text(format_money(rate_info.rate, 'BRL'))}, sem taxas de importação).</div>"
-        )
+        source_code = str(getattr(rate_info, "source", "") or "").strip().lower()
+        updated_at = str(getattr(rate_info, "updated_at", "") or "").strip()
+        rate_txt = _text(format_money(rate_info.rate, "BRL"))
+        if source_code == "bcb_ptax":
+            ref_part = (
+                f" · boletim {_text(updated_at)}"
+                if updated_at and updated_at.lower() not in {"unknown", "bcb_ptax"}
+                else ""
+            )
+            foot = (
+                f'<div class="crit-foot">Valores em R&#36; pelo câmbio PTAX/Banco Central '
+                f"(US&#36; 1 = {rate_txt}{ref_part}, sem taxas de importação).</div>"
+            )
+        else:
+            foot = (
+                f'<div class="crit-foot">Valores em R&#36; convertidos para referência '
+                f"(US&#36; 1 = {rate_txt}, sem taxas de importação).</div>"
+            )
 
     return _h(
         f'<div class="crit"><div class="crit-h">Resumo da Busca</div>'

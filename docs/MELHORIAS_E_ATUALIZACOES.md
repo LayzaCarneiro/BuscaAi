@@ -136,3 +136,15 @@ Liberada a busca inteligente para **qualquer categoria de produto** na eBay Brow
   - Movidos os detalhes de engenharia, variáveis de ambiente, Docker, API B2B e runbooks para a pasta [`docs/`](../docs/) ([`ARQUITETURA_TECNICA.md`](ARQUITETURA_TECNICA.md), [`DEPLOY_DEMO_URL.md`](DEPLOY_DEMO_URL.md), [`RUNBOOK_OPERACIONAL.md`](RUNBOOK_OPERACIONAL.md)).
   - Reescrito o [`README.md`](../README.md) em alto nível e focado no produto (inspirado na estrutura visual do `Altroo`), com banner retrô customizado (`docs/screenshots/banner.svg`) e capturas reais em alta definição das telas do BuscaAI (`docs/screenshots/*.png`).
 
+---
+
+## 12. Câmbio Automático PTAX (24h TTL + Fallback) e Feedback de Etapas em Tempo Real (`feat/ptax-and-live-steps`)
+
+- **Câmbio Automático via PTAX / Banco Central (`src/buscai/pricing/currency.py`):**
+  - Implementado `BcbPtaxExchangeRateProvider` consultando a API oficial Olinda PTAX do BCB (`CotacaoDolarPeriodo`) com **cache TTL de `24h` (`86.400 s`) em memória**, *cooldown* contra repetição de timeouts (`300 s`), preservação *stale-while-error* e **fallback transparente** para `FixedEnvExchangeRateProvider` (`USD_BRL_RATE`).
+  - Adicionado `CurrencyConverter.peek_rate_info()` garantindo zero chamadas de rede em `GET /v1/health`.
+- **Feedback de Etapas em Tempo Real na Busca Ao Vivo (`src/buscai/orchestration/graph.py` & `src/buscai/app/`):**
+  - Adicionado callback isolado por `contextvars.ContextVar` (`on_step`) em `SearchOrchestrator.run()` e `ask_agent()` / `ask_product_rag_gateway()`.
+  - Criado o componente retrô Web 1.0 `live_step_progress_html` exibindo barra segmentada azul e checklist em tempo real das 5 etapas da busca ao vivo e das 2 etapas do RAG técnico diretamente no balão do assistente.
+
+

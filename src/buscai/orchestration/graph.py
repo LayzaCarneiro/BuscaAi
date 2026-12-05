@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextvars
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from decimal import Decimal
 from typing import Any, cast
 from uuid import uuid4
@@ -42,6 +44,28 @@ TRACING_ENV_VARS: tuple[str, ...] = (
 )
 _TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
 
+StepProgressCallback = Callable[[str, str], None]
+
+ORCHESTRATION_STAGE_LABELS: dict[str, str] = {
+    "prepare_intent_and_plan": "Interpretando seu pedido e critérios técnicos",
+    "search_products": "Buscando ofertas ao vivo e cotação de câmbio",
+    "process_semantics": "Unificando anúncios repetidos por semântica",
+    "validate_candidates": "Filtrando pegadinhas, defeitos e orçamento",
+    "rank_candidates": "Calculando notas (0–100) e custo-benefício",
+}
+
+_STEP_PROGRESS_VAR: contextvars.ContextVar[StepProgressCallback | None] = contextvars.ContextVar(
+    "buscai_step_progress",
+    default=None,
+)
+
+
+def _emit_step_progress(step_code: str) -> None:
+    callback = _STEP_PROGRESS_VAR.get()
+    if callback is not None and step_code in ORCHESTRATION_STAGE_LABELS:
+        with suppress(Exception):
+            callback(step_code, ORCHESTRATION_STAGE_LABELS[step_code])
+
 
 class TracingPolicyViolationError(RuntimeError):
     """Raised when external LangSmith/LangChain tracing is enabled in violation of D7."""
@@ -62,11 +86,18 @@ def build_search_graph(deps: OrchestrationDependencies) -> Any:
     """Compile a stateless LangGraph StateGraph with zero checkpointer, store, or tracing."""
     workflow = StateGraph(SearchGraphState)
 
-    workflow.add_node("prepare_intent_and_plan", lambda s: prepare_intent_and_plan_node(s, deps))
-    workflow.add_node("search_products", lambda s: search_products_node(s, deps))
-    workflow.add_node("process_semantics", lambda s: process_semantics_node(s, deps))
-    workflow.add_node("validate_candidates", lambda s: validate_candidates_node(s, deps))
-    workflow.add_node("rank_candidates", lambda s: rank_candidates_node(s, deps))
+    def _run_node(step_code: str, node_fn: Callable[[SearchGraphState, OrchestrationDependencies], SearchGraphState]) -> Any:
+        def _wrapped(state: SearchGraphState) -> SearchGraphState:
+            _emit_step_progress(step_code)
+            return node_fn(state, deps)
+
+        return _wrapped
+
+    workflow.add_node("prepare_intent_and_plan", _run_node("prepare_intent_and_plan", prepare_intent_and_plan_node))
+    workflow.add_node("search_products", _run_node("search_products", search_products_node))
+    workflow.add_node("process_semantics", _run_node("process_semantics", process_semantics_node))
+    workflow.add_node("validate_candidates", _run_node("validate_candidates", validate_candidates_node))
+    workflow.add_node("rank_candidates", _run_node("rank_candidates", rank_candidates_node))
     workflow.add_node("finalize", lambda s: finalize_node(s, deps))
 
     workflow.add_edge(START, "prepare_intent_and_plan")
@@ -129,6 +160,7 @@ class SearchOrchestrator:
         request_id: str | None = None,
         conversation_history: Sequence[Mapping[str, str]] | None = None,
         call_budget: RequestCallBudget | None = None,
+        on_step: StepProgressCallback | None = None,
     ) -> OrchestrationResult:
         """Execute one isolated in-memory orchestration run and discard transient state."""
         if self._reject_tracing_env:
@@ -151,10 +183,14 @@ class SearchOrchestrator:
         if call_budget is not None:
             initial_state["call_budget"] = call_budget
 
-        final_state: SearchGraphState = self._graph.invoke(
-            initial_state,
-            config={"callbacks": []},
-        )
+        progress_token = _STEP_PROGRESS_VAR.set(on_step)
+        try:
+            final_state: SearchGraphState = self._graph.invoke(
+                initial_state,
+                config={"callbacks": []},
+            )
+        finally:
+            _STEP_PROGRESS_VAR.reset(progress_token)
 
         budget = final_state.get("call_budget")
         sem_res = final_state.get("semantic_result")

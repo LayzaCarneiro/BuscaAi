@@ -22,7 +22,7 @@ from buscai.orchestration import (
     TracingPolicyViolationError,
     ensure_tracing_disabled,
 )
-from buscai.pricing import CurrencyConverter, FixedEnvExchangeRateProvider
+from buscai.pricing import CurrencyConverter, build_exchange_rate_provider
 from buscai.ranking.pipeline import RankingPipeline
 from buscai.search.ebay_auth import EbayOAuthClient
 from buscai.search.ebay_backend import EbayLiveBackend
@@ -161,7 +161,7 @@ class AppContainer:
             )
         )
 
-        rate_info = self.currency_converter.rate_info()
+        rate_info = self.currency_converter.peek_rate_info()
         components.append(
             ComponentHealthSchema(
                 name="exchange_rate",
@@ -210,16 +210,24 @@ def build_default_container(
         window_seconds=active_settings.rate_limit_window_seconds,
     )
     profile_registry = load_default_registry()
-    converter = currency_converter or CurrencyConverter(
-        FixedEnvExchangeRateProvider.from_settings(active_settings)
-    )
+    owned_closables: list[Any] = []
+    if currency_converter is not None:
+        converter = currency_converter
+    else:
+        rate_provider = build_exchange_rate_provider(
+            active_settings,
+            allow_live_ptax=(orchestrator is None),
+            logger=active_logger,
+        )
+        if hasattr(rate_provider, "close"):
+            owned_closables.append(rate_provider)
+        converter = CurrencyConverter(rate_provider)
 
     should_preload = (
         active_settings.embedding_preload
         if preload_embeddings is None
         else preload_embeddings
     )
-    owned_closables: list[Any] = []
     startup_issues: list[str] = []
 
     if orchestrator is not None:
@@ -244,6 +252,7 @@ def build_default_container(
 
         active_orchestrator = None
         if active_settings.is_gemini_configured and active_settings.is_ebay_configured:
+            orch_closables: list[Any] = []
             try:
                 quota_guard = QuotaGuard(
                     daily_limit=active_settings.ebay_daily_quota_limit,
@@ -253,14 +262,14 @@ def build_default_container(
                     active_settings,
                     logger=active_logger,
                 )
-                owned_closables.append(oauth_client)
+                orch_closables.append(oauth_client)
                 ebay_backend = EbayLiveBackend(
                     oauth_client=oauth_client,
                     quota_guard=quota_guard,
                     default_marketplace_id=active_settings.ebay_marketplace_id,
                     logger=active_logger,
                 )
-                owned_closables.append(ebay_backend)
+                orch_closables.append(ebay_backend)
 
                 extractor = IntentExtractor.from_settings(
                     active_settings,
@@ -296,6 +305,7 @@ def build_default_container(
                     logger=active_logger,
                 )
                 active_orchestrator = SearchOrchestrator(deps)
+                owned_closables.extend(orch_closables)
             except Exception as exc:
                 startup_issues.append(f"orchestrator:{type(exc).__name__}")
                 log_operational_event(
@@ -305,12 +315,11 @@ def build_default_container(
                     stage="startup",
                     error_type=type(exc).__name__,
                 )
-                for res in owned_closables:
+                for res in orch_closables:
                     close_fn = getattr(res, "close", None)
                     if callable(close_fn):
                         with suppress(Exception):
                             close_fn()
-                owned_closables.clear()
                 active_orchestrator = None
         else:
             startup_issues.append("orchestrator:missing_provider_credentials")

@@ -138,6 +138,9 @@ class Settings(BaseModel):
     usd_brl_rate: Decimal = Field(default=Decimal("5.50"), gt=0)
     usd_brl_rate_updated_at: str = "unknown"
     usd_brl_rate_source: str = "env_fixed_rate"
+    usd_brl_ptax_enabled: bool = True
+    usd_brl_ptax_ttl_seconds: int = Field(default=86_400, ge=60, le=604_800)
+    usd_brl_ptax_timeout_seconds: float = Field(default=3.5, gt=0.1, le=30.0)
     embedding_model_name: str = "intfloat/multilingual-e5-small"
     embedding_backend: str = "sentence_transformers"
     embedding_batch_size: int = Field(default=32, ge=1, le=256)
@@ -175,18 +178,18 @@ class Settings(BaseModel):
             )
         return normalized
 
-    @field_validator("dedup_probable_threshold", "dedup_similar_threshold", mode="before")
+    @field_validator("dedup_probable_threshold", "dedup_similar_threshold", "usd_brl_ptax_timeout_seconds", mode="before")
     @classmethod
     def reject_bool_threshold(cls, value: object) -> object:
         if isinstance(value, bool):
-            raise ValueError("Limiar de deduplicação não pode ser booleano.")
+            raise ValueError("Valor numérico de configuração não pode ser booleano.")
         return value
 
-    @field_validator("dedup_probable_threshold", "dedup_similar_threshold", mode="after")
+    @field_validator("dedup_probable_threshold", "dedup_similar_threshold", "usd_brl_ptax_timeout_seconds", mode="after")
     @classmethod
     def validate_finite_threshold(cls, value: float) -> float:
         if not math.isfinite(value):
-            raise ValueError("Limiar de deduplicação deve ser finito.")
+            raise ValueError("Valor numérico de configuração deve ser finito.")
         return value
 
     @model_validator(mode="after")
@@ -253,6 +256,8 @@ class Settings(BaseModel):
             "ebay_daily_quota_limit": self.ebay_daily_quota_limit,
             "usd_brl_rate_source": self.usd_brl_rate_source,
             "usd_brl_rate_updated_at": self.usd_brl_rate_updated_at,
+            "usd_brl_ptax_enabled": self.usd_brl_ptax_enabled,
+            "usd_brl_ptax_ttl_seconds": self.usd_brl_ptax_ttl_seconds,
             "embedding_model_name": self.embedding_model_name,
             "embedding_backend": self.embedding_backend,
             "embedding_local_files_only": self.embedding_local_files_only,
@@ -297,6 +302,9 @@ def load_settings(
         usd_brl_rate=_parse_decimal_env(env, "USD_BRL_RATE", Decimal("5.50")),
         usd_brl_rate_updated_at=_clean_env_value(env, "USD_BRL_RATE_UPDATED_AT") or "unknown",
         usd_brl_rate_source=_clean_env_value(env, "USD_BRL_RATE_SOURCE") or "env_fixed_rate",
+        usd_brl_ptax_enabled=_parse_bool_env(env, "BUSCAAI_PTAX_ENABLED", True),
+        usd_brl_ptax_ttl_seconds=_parse_int_env(env, "BUSCAAI_PTAX_TTL_SECONDS", 86_400),
+        usd_brl_ptax_timeout_seconds=_parse_float_env(env, "BUSCAAI_PTAX_TIMEOUT_SECONDS", 3.5),
         embedding_model_name=_clean_env_value(env, "BUSCAAI_EMBEDDING_MODEL") or "intfloat/multilingual-e5-small",
         embedding_backend=_clean_env_value(env, "BUSCAAI_EMBEDDING_BACKEND") or "sentence_transformers",
         embedding_batch_size=_parse_int_env(env, "BUSCAAI_EMBEDDING_BATCH_SIZE", 32),

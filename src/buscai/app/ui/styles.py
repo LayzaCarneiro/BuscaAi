@@ -1069,6 +1069,69 @@ details.retro-details > summary:hover { text-decoration: underline; }
 .crit-row b { color: var(--navy); margin-right: 4px; }
 .crit-foot { font-size: 11px; color: #555; margin-top: 8px; padding-top: 6px; border-top: 1px dotted #BBB; line-height: 1.35; }
 
+/* Progresso em Tempo Real (Busca Ao Vivo Web 1.0) */
+.lp-bubble { max-width: 96% !important; width: 100%; }
+.live-prog { margin-top: 3px; }
+.lp-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--navy);
+  margin-bottom: 4px;
+}
+.lp-head span {
+  font-family: "Courier New", monospace;
+  font-weight: 700;
+  color: #444;
+}
+.lp-bar {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 2px;
+  padding: 2px;
+  background: #DFDDD2;
+  border: 1px solid;
+  border-color: #777 #FFF #FFF #777;
+  margin-bottom: 7px;
+}
+.lp-seg {
+  display: block;
+  height: 9px;
+  background: #ECEAE0;
+}
+.lp-seg.on {
+  background: #000099;
+}
+.lp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.lp-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.lp-ico {
+  font-family: "Courier New", monospace;
+  font-weight: 700;
+  min-width: 12px;
+  text-align: center;
+}
+.lp-row.done { color: #1E5E2F; }
+.lp-row.curr { color: var(--navy); font-weight: 700; }
+.lp-row.todo { color: #78776E; }
+.rag-live-slot {
+  margin: 6px 14px 4px;
+  padding: 8px 10px;
+  background: #FDFCF5;
+  border: 1px solid #9A988B;
+}
+
 .page-fill {
   display: flex; align-items: center; justify-content: center;
   min-height: calc(100vh - var(--chrome) - 60px);

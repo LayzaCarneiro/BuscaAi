@@ -23,7 +23,7 @@
 - **Extração de intenção (`src/userintent/`):** interpretação single-turn e multi-turn em PT-BR com Google GenAI SDK (`gemini-3.5-flash-lite` configurável), schemas Pydantic (`UserIntent`, `PriceConstraint`), reconciliação determinística de dispensa/exclusão (`reconcile_negation_and_waiver`) e retries com backoff/jitter nativos.
 - **Construção determinística de consultas (`src/buscai/search/query_builder.py`):** tradução controlada de categorias, objetivos de uso não técnicos (ex.: *modelagem 3D*, *programar e jogar casualmente*, *ambiente barulhento*), marcas, especificações e restrições de orçamento (`BRL`/`USD`) para consultas EN-US na eBay Browse API (`EBAY_US`).
 - **Integração com eBay Browse API (`EbayLiveBackend`, `EbayOAuthClient`, `QuotaGuard`):** OAuth 2.0 `client_credentials` exclusivamente em memória com renovação antecipada (`120 s`), consultas a `item_summary/search` e `getItem` seletivo, backoff exponencial com respeito a `Retry-After` e controle de cota diária (`5.000` chamadas/dia por padrão).
-- **Conversão estimada USD/BRL (`CurrencyConverter`):** cálculos exatos em `Decimal` via `FixedEnvExchangeRateProvider`, sempre marcados como `is_estimate=True`.
+- **Conversão estimada USD/BRL (`CurrencyConverter`, `BcbPtaxExchangeRateProvider`):** consulta automática à API pública PTAX do Banco Central do Brasil (`CotacaoDolarPeriodo`) com **cache TTL de 24h (`86.400 s`) em memória**, *cooldown* de falhas, preservação *stale-while-error* e **fallback transparente** para `FixedEnvExchangeRateProvider` (`USD_BRL_RATE`), mantendo cálculos exatos em `Decimal` e `is_estimate=True`.
 - **Motor semântico e deduplicação em memória (`src/buscai/semantic/`):** embeddings `float32` L2-normalizados (`384` dimensões) via `SentenceTransformerEmbeddingProvider` (`intfloat/multilingual-e5-small`), deduplicação híbrida conservadora que preserva variantes distintas de capacidade/tela e agrupa anúncios equivalentes em `DuplicateGroup`, sem persistência em disco.
 - **Validação por evidências e relaxamento (`src/buscai/validation/`):** distinção rígida entre *hard constraints* (orçamento máximo, categoria, marca exigida/excluída, condição funcional) e *soft preferences*, detecção de contradições entre título e `aspects`, enriquecimento seletivo via `getItem` e relaxamento controlado apenas de preferências flexíveis.
 - **Reranking multicritério e explicabilidade (`src/buscai/ranking/`):** ordenação determinística em dois níveis (grupos de produtos e ofertas individuais), fator de confiança por cobertura de evidências e justificativas em PT-BR ancoradas apenas em fatos observados.
@@ -32,7 +32,7 @@
   - *Tool Use* estruturado (`buscar_catalogo`, `comparar_produtos` e `consultar_ficha_produto`) com paridade determinística no Modo Demo.
   - **Tira-Dúvidas Técnico por produto (RAG):** responde perguntas específicas usando exclusivamente os `localizedAspects` e `short_description` oficiais do item selecionado, com trava pré-LLM contra invenção de dados técnicos ausentes.
   - **Explicador Ancorado:** sintetiza pareceres em linguagem simples respeitando os scores matemáticos reais e destacando *trade-offs* honestos.
-- **Workspace Unificado Split-View em Streamlit (`src/buscai/app/`):** interface inspirada na Web 1.0 dos anos 2000 com Chat contínuo à esquerda (`~35%`) e Produtos Ranqueados + Comparador Lado a Lado (`SxS`) + RAG Técnico ao vivo à direita (`~65%`), operando nos modos `demo`, `direct` ou `api`.
+- **Workspace Unificado Split-View em Streamlit (`src/buscai/app/`):** interface inspirada na Web 1.0 dos anos 2000 com Chat contínuo à esquerda (`~35%`), **feedback de etapas em tempo real na busca Ao Vivo** (barra de progresso retrô + checklist vivo por estágio do grafo) e Produtos Ranqueados + Comparador Lado a Lado (`SxS`) + RAG Técnico ao vivo à direita (`~65%`), operando nos modos `demo`, `direct` ou `api`.
 - **API HTTP B2B FastAPI (`src/buscai/api/`):** endpoints `GET /v1/health`, `POST /v1/search` e `POST /v1/chat`, autenticação `X-API-Key` em tempo constante (`secrets.compare_digest`), rate limiter por cliente em memória (`HMAC-SHA256`), limite global de corpo HTTP (`413`), cabeçalhos defensivos (`nosniff`, `DENY`, `no-referrer`, `no-store`) e logs JSON sanitizados por allowlist.
 
 ```mermaid
@@ -181,7 +181,10 @@ docker run --rm -p 8000:8000 --memory=4g --cpus=4 --env-file .env.production.loc
 | `BUSCAAI_API_KEYS` | **Sim** | — | Chaves B2B separadas por vírgula (`X-API-Key`; placeholders rejeitados) |
 | `BUSCAAI_UI_MODE` | Não | `auto` | Modo da UI Streamlit (`auto`, `demo`, `direct`, `api`) |
 | `BUSCAAI_ADMIN_PASSCODE` | Não | — | Senha opcional na UI para destravar chave real em apresentações |
-| `USD_BRL_RATE` | Não *(rec.)* | `5.50` | Taxa fixa estimada USD -> BRL (`is_estimate=True`) |
+| `BUSCAAI_PTAX_ENABLED` | Não | `true` | Ativa consulta automática à API PTAX do Banco Central no modo real |
+| `BUSCAAI_PTAX_TTL_SECONDS` | Não | `86400` | TTL em memória da cotação PTAX em segundos (`86400` = `24h`) |
+| `BUSCAAI_PTAX_TIMEOUT_SECONDS` | Não | `3.5` | Timeout HTTP máximo (s) na consulta ao Banco Central |
+| `USD_BRL_RATE` | Não *(fallback)* | `5.50` | Taxa de contingência USD -> BRL caso PTAX esteja offline (`is_estimate=True`) |
 | `USD_BRL_RATE_UPDATED_AT` | Não *(rec.)* | `unknown` | Data/identificador de atualização da taxa cambial |
 | `USD_BRL_RATE_SOURCE` | Não | `env_fixed_rate` | Fonte declarada da taxa cambial |
 | `BUSCAAI_EMBEDDING_MODEL` | Não | `intfloat/multilingual-e5-small` | Modelo HuggingFace de embeddings |
@@ -243,5 +246,5 @@ pip check
 1. **Consumo de memória por worker (~`1.5–1.6 GB` RSS):** cada processo que carrega `intfloat/multilingual-e5-small` via `torch` consome cerca de `1.2–1.3 GB` adicionais de RAM (`>= 4 GB RAM` recomendados por réplica com `--workers 1`).
 2. **Contenção de CPU em alta concorrência (CPU-only):** em ambiente exclusivamente CPU, múltiplas requisições simultâneas concorrem pelo paralelismo interno do PyTorch na inferência E5; recomenda-se calibrar `OMP_NUM_THREADS` e `TORCH_NUM_THREADS` no hardware alvo.
 3. **Estado local ao processo (`InMemoryRateLimiter` e `QuotaGuard`):** por restrição arquitetural (sem Redis ou banco de dados), contadores de rate limit e cota diária eBay não são compartilhados entre múltiplas réplicas; em deploys com mais de 1 réplica, o limite `EBAY_DAILY_QUOTA_LIMIT` deve ser dividido entre as réplicas.
-4. **Câmbio USD/BRL manual:** a taxa configurada em `USD_BRL_RATE` é fixa por variável de ambiente e exige atualização operacional periódica.
+4. **Cache cambial local ao processo (`BcbPtaxExchangeRateProvider`):** a cotação PTAX do Banco Central é renovada automaticamente a cada `24h` em memória por réplica, caindo para `USD_BRL_RATE` caso a rede ao BCB esteja bloqueada no ambiente.
 5. **Observabilidade por logs JSON:** a aplicação emite logs estruturados em `stdout`, sem endpoint nativo `/metrics` (Prometheus); métricas agregadas devem ser extraídas no coletor de logs da infraestrutura.
