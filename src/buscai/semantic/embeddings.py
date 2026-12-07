@@ -312,10 +312,14 @@ class FastEmbedEmbeddingProvider:
         self,
         model_name: str = RECOMMENDED_MODEL_NAME,
         *,
+        threads: int | None = 1,
+        cache_dir: str | None = None,
         model_loader: Callable[[str], Any] | None = None,
         dimension: int | None = None,
     ) -> None:
         self._info = resolve_model_spec(model_name, backend="fastembed", dimension=dimension)
+        self._threads = threads if (isinstance(threads, int) and not isinstance(threads, bool) and threads >= 1) else None
+        self._cache_dir = cache_dir.strip() if isinstance(cache_dir, str) and cache_dir.strip() else None
         self._model_loader = model_loader
         self._model: Any = None
         self._load_lock = threading.Lock()
@@ -325,6 +329,36 @@ class FastEmbedEmbeddingProvider:
 
     def is_loaded(self) -> bool:
         return self._model is not None
+
+    @staticmethod
+    def _ensure_custom_model_registered(text_embedding_cls: Any, model_name: str) -> None:
+        """Registra `intfloat/multilingual-e5-small` caso a versão instalada do FastEmbed não o liste nativamente."""
+        if model_name != RECOMMENDED_MODEL_NAME:
+            return
+        list_fn = getattr(text_embedding_cls, "list_supported_models", None)
+        add_fn = getattr(text_embedding_cls, "add_custom_model", None)
+        if not callable(list_fn) or not callable(add_fn):
+            return
+        try:
+            supported = list_fn()
+            already_listed = any(
+                isinstance(entry, dict) and str(entry.get("model", "")).casefold() == model_name.casefold()
+                for entry in supported
+            )
+            if already_listed:
+                return
+            from fastembed.common.model_description import ModelSource, PoolingType  # type: ignore[import-not-found]
+
+            add_fn(
+                model=RECOMMENDED_MODEL_NAME,
+                pooling=PoolingType.MEAN,
+                normalization=True,
+                sources=ModelSource(hf=RECOMMENDED_MODEL_NAME),
+                dim=384,
+                model_file="onnx/model.onnx",
+            )
+        except Exception:
+            return
 
     def ensure_loaded(self) -> Any:
         with self._load_lock:
@@ -336,7 +370,13 @@ class FastEmbedEmbeddingProvider:
                 else:
                     from fastembed import TextEmbedding  # type: ignore[import-not-found]
 
-                    loaded = TextEmbedding(model_name=self._info.model_name)
+                    self._ensure_custom_model_registered(TextEmbedding, self._info.model_name)
+                    init_kwargs: dict[str, Any] = {"model_name": self._info.model_name}
+                    if self._threads is not None:
+                        init_kwargs["threads"] = self._threads
+                    if self._cache_dir is not None:
+                        init_kwargs["cache_dir"] = self._cache_dir
+                    loaded = TextEmbedding(**init_kwargs)
             except ImportError as exc:
                 raise EmbeddingModelLoadError(
                     "Dependência opcional 'fastembed' não instalada neste ambiente."
@@ -555,8 +595,15 @@ class EmbeddingService:
         if provider is not None:
             return cls(provider=provider, batch_size=settings.embedding_batch_size, logger=logger)
 
-        if settings.embedding_backend == "fastembed":
-            chosen: EmbeddingProvider = FastEmbedEmbeddingProvider(model_name=settings.embedding_model_name)
+        if settings.embedding_backend == "stub":
+            chosen: EmbeddingProvider = DeterministicStubEmbeddingProvider(
+                model_name=settings.embedding_model_name,
+            )
+        elif settings.embedding_backend == "fastembed":
+            chosen = FastEmbedEmbeddingProvider(
+                model_name=settings.embedding_model_name,
+                cache_dir=settings.embedding_cache_dir,
+            )
         else:
             chosen = SentenceTransformerEmbeddingProvider(
                 model_name=settings.embedding_model_name,

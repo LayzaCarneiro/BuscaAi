@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx
+import numpy as np
 from dotenv import load_dotenv
 
 from buscai.advisor import (
@@ -62,8 +63,12 @@ from buscai.search.query_builder import QueryBuilder
 from buscai.search.quota import QuotaGuard
 from buscai.semantic.embeddings import (
     DeterministicStubEmbeddingProvider,
+    EmbeddingError,
+    EmbeddingModelInfo,
+    EmbeddingProvider,
     EmbeddingService,
     FastEmbedEmbeddingProvider,
+    SentenceTransformerEmbeddingProvider,
 )
 from buscai.semantic.pipeline import SemanticSearchProcessor
 from buscai.validation.pipeline import ValidationPipeline
@@ -101,30 +106,130 @@ class GatewayRuntimeStatus:
     passcode_configured: bool
 
 
-def _build_safe_embedding_service(settings: Settings, logger: logging.Logger) -> EmbeddingService:
+_CGROUP_MEMORY_PATHS: tuple[Path, ...] = (
+    Path("/sys/fs/cgroup/memory.max"),
+    Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"),
+)
+_CLOUD_SAFE_RAM_THRESHOLD_BYTES = 1_610_612_736  # 1.5 GiB (Streamlit Community Cloud opera em ~1.0 GiB)
+
+
+def _is_memory_constrained_container(
+    environ: Mapping[str, str] | None = None,
+    *,
+    threshold_bytes: int = _CLOUD_SAFE_RAM_THRESHOLD_BYTES,
+    cgroup_paths: Sequence[Path] = _CGROUP_MEMORY_PATHS,
+) -> bool:
+    """Detecta containers com teto rígido de RAM (ex.: Streamlit Cloud <= 1 GB) para evitar OOM-Kill."""
+    env = environ if environ is not None else os.environ
+    force_heavy = (env.get("BUSCAAI_FORCE_HEAVY_EMBEDDINGS") or "").strip().casefold()
+    if force_heavy in {"1", "true", "yes", "on"}:
+        return False
+
+    if (env.get("STREAMLIT_SHARING_MODE") or "").strip():
+        return True
+
+    for path in cgroup_paths:
+        with suppress(OSError, ValueError):
+            if path.is_file():
+                raw = path.read_text(encoding="utf-8").strip()
+                if raw and raw != "max":
+                    limit_bytes = int(raw)
+                    if 0 < limit_bytes <= threshold_bytes:
+                        return True
+    return False
+
+
+class _FallbackEmbeddingProvider:
+    """Degrada com segurança para projeção bilíngue leve caso o modelo pesado falhe ao carregar."""
+
+    def __init__(
+        self,
+        primary: EmbeddingProvider,
+        fallback: EmbeddingProvider,
+        *,
+        logger: logging.Logger,
+    ) -> None:
+        self._primary = primary
+        self._fallback = fallback
+        self._logger = logger
+        self._degraded = False
+
+    def info(self) -> EmbeddingModelInfo:
+        return self._fallback.info() if self._degraded else self._primary.info()
+
+    def is_loaded(self) -> bool:
+        return self._fallback.is_loaded() if self._degraded else self._primary.is_loaded()
+
+    def embed_queries(self, texts: Sequence[str], *, batch_size: int = 32) -> np.ndarray:
+        if self._degraded:
+            return self._fallback.embed_queries(texts, batch_size=batch_size)
+        try:
+            return self._primary.embed_queries(texts, batch_size=batch_size)
+        except (EmbeddingError, MemoryError) as exc:
+            self._degraded = True
+            self._logger.warning("embedding_fallback_activated: %s", type(exc).__name__)
+            return self._fallback.embed_queries(texts, batch_size=batch_size)
+
+    def embed_documents(self, texts: Sequence[str], *, batch_size: int = 32) -> np.ndarray:
+        if self._degraded:
+            return self._fallback.embed_documents(texts, batch_size=batch_size)
+        try:
+            return self._primary.embed_documents(texts, batch_size=batch_size)
+        except (EmbeddingError, MemoryError) as exc:
+            self._degraded = True
+            self._logger.warning("embedding_fallback_activated: %s", type(exc).__name__)
+            return self._fallback.embed_documents(texts, batch_size=batch_size)
+
+
+def _build_safe_embedding_service(
+    settings: Settings,
+    logger: logging.Logger,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> EmbeddingService:
     """Seleciona o provedor de embeddings disponível respeitando limites de RAM em nuvem."""
-    if settings.embedding_backend == "sentence_transformers":
-        if importlib.util.find_spec("sentence_transformers") is not None:
-            return EmbeddingService.from_settings(settings, logger=logger)
-        if importlib.util.find_spec("fastembed") is not None:
-            return EmbeddingService(
-                FastEmbedEmbeddingProvider(model_name=settings.embedding_model_name),
-                batch_size=settings.embedding_batch_size,
-                logger=logger,
-            )
+    stub_provider = DeterministicStubEmbeddingProvider(model_name=settings.embedding_model_name)
+    if settings.embedding_backend == "stub" or _is_memory_constrained_container(environ):
         return EmbeddingService(
-            DeterministicStubEmbeddingProvider(),
+            stub_provider,
             batch_size=settings.embedding_batch_size,
             logger=logger,
         )
 
-    if importlib.util.find_spec("fastembed") is not None:
-        return EmbeddingService.from_settings(settings, logger=logger)
-    if importlib.util.find_spec("sentence_transformers") is not None:
-        fallback_settings = settings.model_copy(update={"embedding_backend": "sentence_transformers"})
-        return EmbeddingService.from_settings(fallback_settings, logger=logger)
+    primary: EmbeddingProvider | None = None
+    if settings.embedding_backend == "sentence_transformers":
+        if importlib.util.find_spec("sentence_transformers") is not None:
+            primary = SentenceTransformerEmbeddingProvider(
+                model_name=settings.embedding_model_name,
+                cache_folder=settings.embedding_cache_dir,
+                local_files_only=settings.embedding_local_files_only,
+            )
+        elif importlib.util.find_spec("fastembed") is not None:
+            primary = FastEmbedEmbeddingProvider(
+                model_name=settings.embedding_model_name,
+                cache_dir=settings.embedding_cache_dir,
+            )
+    else:
+        if importlib.util.find_spec("fastembed") is not None:
+            primary = FastEmbedEmbeddingProvider(
+                model_name=settings.embedding_model_name,
+                cache_dir=settings.embedding_cache_dir,
+            )
+        elif importlib.util.find_spec("sentence_transformers") is not None:
+            primary = SentenceTransformerEmbeddingProvider(
+                model_name=settings.embedding_model_name,
+                cache_folder=settings.embedding_cache_dir,
+                local_files_only=settings.embedding_local_files_only,
+            )
+
+    if primary is None:
+        return EmbeddingService(
+            stub_provider,
+            batch_size=settings.embedding_batch_size,
+            logger=logger,
+        )
     return EmbeddingService(
-        DeterministicStubEmbeddingProvider(),
+        _FallbackEmbeddingProvider(primary, stub_provider, logger=logger),
         batch_size=settings.embedding_batch_size,
         logger=logger,
     )
@@ -141,7 +246,13 @@ class _DirectRuntimeCache:
         self._closables: list[Any] = []
         self._fingerprint: tuple[object, ...] | None = None
 
-    def get_or_create(self, settings: Settings) -> tuple[SearchOrchestrator, CurrencyConverter]:
+    def get_or_create(
+        self,
+        settings: Settings,
+        *,
+        environ: Mapping[str, str] | None = None,
+    ) -> tuple[SearchOrchestrator, CurrencyConverter]:
+        constrained = _is_memory_constrained_container(environ)
         fp = (
             settings.gemini_model,
             settings.ebay_client_id,
@@ -152,6 +263,7 @@ class _DirectRuntimeCache:
             settings.usd_brl_ptax_ttl_seconds,
             settings.embedding_model_name,
             settings.embedding_backend,
+            constrained,
         )
         with self._lock:
             if self._orchestrator is not None and self._converter is not None and self._fingerprint == fp:
@@ -174,7 +286,7 @@ class _DirectRuntimeCache:
                 default_marketplace_id=settings.ebay_marketplace_id,
                 logger=logger,
             )
-            embedding_service = _build_safe_embedding_service(settings, logger)
+            embedding_service = _build_safe_embedding_service(settings, logger, environ=environ)
             query_builder = QueryBuilder(
                 currency_converter=converter,
                 marketplace_id=settings.ebay_marketplace_id,
@@ -204,8 +316,13 @@ class _DirectRuntimeCache:
             self._fingerprint = fp
             return self._orchestrator, self._converter
 
-    def get_live_backend(self, settings: Settings) -> EbayLiveBackend:
-        self.get_or_create(settings)
+    def get_live_backend(
+        self,
+        settings: Settings,
+        *,
+        environ: Mapping[str, str] | None = None,
+    ) -> EbayLiveBackend:
+        self.get_or_create(settings, environ=environ)
         assert self._search_backend is not None
         return self._search_backend
 
@@ -613,7 +730,7 @@ def ask_product_rag_gateway(
             item_id = getattr(rep, "item_id", None)
             if isinstance(item_id, str) and item_id.strip():
                 with suppress(Exception):
-                    live_backend = _DIRECT_RUNTIME.get_live_backend(settings)
+                    live_backend = _DIRECT_RUNTIME.get_live_backend(settings, environ=env)
                     enriched = live_backend.get_item_details(item_id)
 
     _notify_step(on_step, "rag_verify", "Verificando evidências oficiais sem inventar dados")
@@ -789,7 +906,7 @@ def ask_agent(
                 mode_label=mode_label,
             )
         try:
-            orchestrator, converter = _DIRECT_RUNTIME.get_or_create(settings)
+            orchestrator, converter = _DIRECT_RUNTIME.get_or_create(settings, environ=env)
             base_reply = _run_orchestrator_turn(
                 orchestrator,
                 converter,

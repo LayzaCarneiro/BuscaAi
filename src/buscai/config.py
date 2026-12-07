@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
-VALID_EMBEDDING_BACKENDS = frozenset({"sentence_transformers", "fastembed"})
+VALID_EMBEDDING_BACKENDS = frozenset({"sentence_transformers", "fastembed", "stub"})
 
 _PLACEHOLDER_EXACT: frozenset[str] = frozenset(
     {

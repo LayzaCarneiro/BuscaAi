@@ -35,7 +35,7 @@ BUSCAAI_UI_MODE = "demo"
 # enquanto qualquer outra pessoa abrindo a URL continua no Modo Demo!
 BUSCAAI_ADMIN_PASSCODE = "escolha_uma_senha_forte"
 
-BUSCAAI_EMBEDDING_BACKEND = "fastembed"
+BUSCAAI_EMBEDDING_BACKEND = "stub"
 USD_BRL_RATE = "5.50"
 USD_BRL_RATE_UPDATED_AT = "2026-11-30"
 
