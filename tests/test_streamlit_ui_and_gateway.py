@@ -442,3 +442,66 @@ def test_non_specialist_proposal_scenarios_specialist_translation_and_decision_g
     assert reply_3d.kind == "results"
     assert reply_3d.payload is not None and reply_3d.payload.search_results is not None
     assert any("RTX" in g.canonical_title for g in reply_3d.payload.search_results.products)
+
+
+def test_cloud_ram_guard_stub_backend_and_embedding_fallback(tmp_path: Path) -> None:
+    import logging
+
+    from buscai.app.service.agent_gateway import (
+        _FallbackEmbeddingProvider,
+        _build_safe_embedding_service,
+        _is_memory_constrained_container,
+    )
+    from buscai.config import load_settings
+    from buscai.semantic.embeddings import (
+        DeterministicStubEmbeddingProvider,
+        EmbeddingModelLoadError,
+        EmbeddingService,
+        FastEmbedEmbeddingProvider,
+    )
+
+    # 1. Backend "stub" explícito aceito em Settings e EmbeddingService.from_settings
+    stub_settings = load_settings(environ={"BUSCAAI_EMBEDDING_BACKEND": "stub"})
+    assert stub_settings.embedding_backend == "stub"
+    stub_svc = EmbeddingService.from_settings(stub_settings)
+    assert stub_svc.model_info().backend == "stub"
+
+    # 2. Detecção automática de cgroup <= 1.5 GB (ex.: Streamlit Community Cloud 1 GB = 1073741824)
+    cgroup_1gb = tmp_path / "memory.max"
+    cgroup_1gb.write_text("1073741824\n", encoding="utf-8")
+    assert _is_memory_constrained_container(environ={}, cgroup_paths=(cgroup_1gb,)) is True
+    assert (
+        _is_memory_constrained_container(
+            environ={"BUSCAAI_FORCE_HEAVY_EMBEDDINGS": "true"},
+            cgroup_paths=(cgroup_1gb,),
+        )
+        is False
+    )
+
+    cgroup_max = tmp_path / "memory_unbounded.max"
+    cgroup_max.write_text("max\n", encoding="utf-8")
+    assert _is_memory_constrained_container(environ={}, cgroup_paths=(cgroup_max,)) is False
+
+    # Container de nuvem restrito usa automaticamente projeção leve (evita OOM-Kill do modelo ONNX de ~470 MB)
+    cloud_svc = _build_safe_embedding_service(
+        load_settings(environ={"BUSCAAI_EMBEDDING_BACKEND": "fastembed"}),
+        logging.getLogger("test.cloud"),
+        environ={"STREAMLIT_SHARING_MODE": "streamlit"},
+    )
+    assert cloud_svc.model_info().backend == "stub"
+
+    # 3. _FallbackEmbeddingProvider degrada sem quebrar a busca se o modelo pesado falhar ao carregar
+    broken_primary = FastEmbedEmbeddingProvider(
+        model_loader=lambda _name: (_ for _ in ()).throw(RuntimeError("falha simulada ONNX"))
+    )
+    resilient = _FallbackEmbeddingProvider(
+        broken_primary,
+        DeterministicStubEmbeddingProvider(),
+        logger=logging.getLogger("test.fallback"),
+    )
+    vecs = resilient.embed_queries(["notebook 16GB RAM para programar"])
+    assert vecs.shape == (1, 384)
+    assert resilient.info().backend == "stub"
+    with pytest.raises(EmbeddingModelLoadError):
+        broken_primary.embed_queries(["teste"])
+

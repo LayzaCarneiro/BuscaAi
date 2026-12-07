@@ -296,7 +296,7 @@ def render_assistant(
     compact: bool = False,
     search_resp: Any | None = None,
     applied_budget_brl: Decimal | None = None,
-) -> None:
+) -> Any:
     ss = st.session_state
     busy = bool(ss.awaiting_agent)
     container_key = "janela_assistente_lateral" if compact else "janela_assistente"
@@ -316,10 +316,6 @@ def render_assistant(
             c.chat_log(ss.messages, typing=busy, live_progress=init_prog),
             unsafe_allow_html=True,
         )
-        if busy:
-            ss["_active_chat_slot"] = chat_slot
-        else:
-            ss.pop("_active_chat_slot", None)
 
         with st.form("form_busca", clear_on_submit=True):
             profile_codes = [code for code, _ in PROFILE_OPTIONS]
@@ -387,9 +383,10 @@ def render_assistant(
     if sent and text.strip():
         queue_user_message(text.strip(), profile_code=chosen_profile)
         st.rerun()
+    return chat_slot
 
 
-def process_pending() -> None:
+def process_pending(*, chat_slot: Any | None = None) -> None:
     ss = st.session_state
     if not ss.awaiting_agent:
         return
@@ -401,7 +398,6 @@ def process_pending() -> None:
 
     status_now = inspect_gateway_status(mode_override=ss.mode_override)
     is_live_mode = status_now.effective_mode in ("direct", "api")
-    chat_slot = ss.pop("_active_chat_slot", None)
     seen_steps: list[str] = []
 
     def _on_step(step_code: str, label: str) -> None:
@@ -774,9 +770,9 @@ def render_workspace() -> None:
 
     if search_resp is None:
         render_chrome_header("busca")
-        render_assistant(compact=False)
+        active_slot = render_assistant(compact=False)
         render_page_footer()
-        process_pending()
+        process_pending(chat_slot=active_slot)
         return
 
     render_chrome_header("resultados")
@@ -791,7 +787,7 @@ def render_workspace() -> None:
     # Coluna da esquerda (~35%) = Chat contínuo | Coluna da direita (~65%) = Produtos + Ordenação + Preço + SxS
     col_chat, col_products = st.columns([1.35, 2.50], gap="medium")
     with col_chat:
-        render_assistant(
+        active_slot = render_assistant(
             compact=True,
             search_resp=search_resp,
             applied_budget_brl=applied_budget,
@@ -802,7 +798,7 @@ def render_workspace() -> None:
         render_product_advisor_tools(sorted_groups)
 
     render_page_footer()
-    process_pending()
+    process_pending(chat_slot=active_slot)
 
 
 # ---------- Roteamento ----------
