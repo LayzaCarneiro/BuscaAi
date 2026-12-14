@@ -45,7 +45,8 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
 [data-testid="stVerticalBlock"] { gap: 0.45rem; }
 
 [data-testid="stElementContainer"], div.element-container,
-[data-testid="stMarkdown"], [data-testid="stMarkdownContainer"] {
+[data-testid="stMarkdown"], [data-testid="stMarkdownContainer"],
+[data-testid="stBidiComponent"] {
   margin-bottom: 0 !important;
 }
 

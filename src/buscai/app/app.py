@@ -29,6 +29,7 @@ from buscai.app.service.agent_gateway import (  # noqa: E402
     verify_admin_passcode,
 )
 from buscai.app.ui import components as c  # noqa: E402
+from buscai.app.ui.retro_select import retro_selectbox  # noqa: E402
 from buscai.app.ui.styles import GLOBAL_CSS  # noqa: E402
 
 PAGE_SIZE = 5
@@ -209,7 +210,7 @@ def render_mode_switcher() -> None:
                     live_code: "Catálogo ao vivo (ofertas reais atualizadas na hora)",
                 }
                 curr: GatewayMode = "demo" if status.effective_mode == "demo" else live_code
-                chosen = st.selectbox(
+                chosen = retro_selectbox(
                     "Fonte das ofertas nesta aba",
                     options=mode_choices,
                     index=mode_choices.index(curr),
@@ -326,11 +327,12 @@ def render_assistant(
                 else 0
             )
             if compact:
-                chosen_profile = st.selectbox(
+                chosen_profile = retro_selectbox(
                     "Perfil de prioridade",
                     options=profile_codes,
                     index=current_idx,
                     format_func=lambda code: profile_labels[code],
+                    key="sel_perfil_lateral",
                     disabled=busy,
                 )
                 col_msg, col_btn = st.columns([2.9, 1.1], vertical_alignment="bottom", gap="small")
@@ -342,13 +344,15 @@ def render_assistant(
                 sent = col_btn.form_submit_button("Enviar", use_container_width=True, disabled=busy)
             else:
                 col_prof, col_msg, col_btn = st.columns([1.8, 3.8, 1.0], vertical_alignment="bottom", gap="small")
-                chosen_profile = col_prof.selectbox(
-                    "Perfil de prioridade",
-                    options=profile_codes,
-                    index=current_idx,
-                    format_func=lambda code: profile_labels[code],
-                    disabled=busy,
-                )
+                with col_prof:
+                    chosen_profile = retro_selectbox(
+                        "Perfil de prioridade",
+                        options=profile_codes,
+                        index=current_idx,
+                        format_func=lambda code: profile_labels[code],
+                        key="sel_perfil_busca",
+                        disabled=busy,
+                    )
                 text = col_msg.text_input(
                     "Mensagem",
                     placeholder="Ex.: notebook 16GB RAM até R$ 4.500 para programar",
@@ -522,13 +526,13 @@ def render_sort_and_price_toolbar() -> None:
 
     with st.container(key="barra_resultados_topo"):
         md(c.window_header("⭐ Ordenação Rápida & Filtro de Preço"))
-        t_col_sort, t_col_price = st.columns([1.45, 2.35], vertical_alignment="top", gap="medium")
+        t_col_sort, t_col_price = st.columns([1.45, 2.35], vertical_alignment="bottom", gap="medium")
 
         with t_col_sort:
             sort_codes = [code for code, _ in SORT_OPTIONS]
             sort_labels = {code: label for code, label in SORT_OPTIONS}
             sort_idx = sort_codes.index(ss.sort_by) if ss.sort_by in sort_codes else 0
-            chosen_sort = st.selectbox(
+            chosen_sort = retro_selectbox(
                 "Ordenar resultados",
                 options=sort_codes,
                 index=sort_idx,
@@ -673,12 +677,13 @@ def render_product_advisor_tools(visible_groups: list[Any]) -> None:
         )
         with st.form("form_rag_produto", clear_on_submit=False):
             r_col_sel, r_col_q, r_col_btn = st.columns([1.9, 2.8, 1.0], vertical_alignment="bottom", gap="small")
-            chosen_idx = r_col_sel.selectbox(
-                "Produto para tirar dúvida",
-                options=indices,
-                format_func=_fmt_opt,
-                key="sel_rag_prod",
-            )
+            with r_col_sel:
+                chosen_idx = retro_selectbox(
+                    "Produto para tirar dúvida",
+                    options=indices,
+                    format_func=_fmt_opt,
+                    key="sel_rag_prod",
+                )
             rag_q = r_col_q.text_input(
                 "Sua dúvida sobre este item",
                 placeholder="Ex.: permite upgrade de SSD M.2? A bateria é removível?",
@@ -732,14 +737,22 @@ def render_product_advisor_tools(visible_groups: list[Any]) -> None:
         elif len(visible_groups) >= 2:
             with st.form("form_comparar_produtos"):
                 c_col_a, c_col_b, c_col_btn = st.columns([2.1, 2.1, 1.0], vertical_alignment="bottom", gap="small")
-                idx_a = c_col_a.selectbox("Comparar opção A", options=indices, index=0, format_func=_fmt_opt, key="cmp_a")
-                idx_b = c_col_b.selectbox(
-                    "com opção B",
-                    options=indices,
-                    index=1 if len(indices) > 1 else 0,
-                    format_func=_fmt_opt,
-                    key="cmp_b",
-                )
+                with c_col_a:
+                    idx_a = retro_selectbox(
+                        "Comparar opção A",
+                        options=indices,
+                        index=0,
+                        format_func=_fmt_opt,
+                        key="cmp_a",
+                    )
+                with c_col_b:
+                    idx_b = retro_selectbox(
+                        "com opção B",
+                        options=indices,
+                        index=1 if len(indices) > 1 else 0,
+                        format_func=_fmt_opt,
+                        key="cmp_b",
+                    )
                 cmp_sent = c_col_btn.form_submit_button("⚖ Comparar", use_container_width=True)
 
             if cmp_sent:

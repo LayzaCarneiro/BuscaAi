@@ -301,13 +301,69 @@ def test_streamlit_apptest_navigation_search_and_results(monkeypatch: pytest.Mon
     assert "Lenovo IdeaPad Slim 5" in rendered_html
     assert "Detalhes da avaliação" in rendered_html
 
+    # Verifica os seletores HTML Web 1.0 renderizados na tela de resultados
+    assert at.session_state["sel_ordenar"]["value"] == "score"
+    assert at.session_state["sel_perfil_lateral"]["value"] == "auto"
+    assert at.session_state["sel_rag_prod"]["value"] == "0"
+    assert at.session_state["cmp_a"]["value"] == "0"
+    assert at.session_state["cmp_b"]["value"] == "1"
+
     # Testa ordenação instantânea por menor preço sem disparar nova chamada externa
-    sort_boxes = [sb for sb in at.selectbox if sb.label == "Ordenar resultados"]
-    assert len(sort_boxes) == 1
-    sort_boxes[0].set_value("price_asc")
+    at.session_state["sel_ordenar"] = {"value": "price_asc"}
     at.run()
     assert not at.exception
     assert at.session_state["sort_by"] == "price_asc"
+
+
+def test_retro_html_selector_uses_only_project_palette_and_safe_dom() -> None:
+    import re
+    from buscai.app.ui.retro_select import (
+        RETRO_SELECT_CSS,
+        RETRO_SELECT_HTML,
+        RETRO_SELECT_JS,
+        RETRO_SELECT_PORTAL_CSS,
+        _build_option_ids,
+    )
+    from buscai.app.ui.styles import GLOBAL_CSS
+
+    def _norm_hex_colors(css: str) -> set[str]:
+        normalized: set[str] = set()
+        for raw in re.findall(r"#[0-9a-fA-F]{3,6}\b", css):
+            h = raw.upper()
+            if len(h) == 4:
+                h = "#" + "".join(ch * 2 for ch in h[1:])
+            normalized.add(h)
+        return normalized
+
+    project_palette = _norm_hex_colors(GLOBAL_CSS)
+    selector_palette = _norm_hex_colors(RETRO_SELECT_CSS + RETRO_SELECT_PORTAL_CSS)
+    assert selector_palette, "Componente seletor deve declarar cores da paleta do projeto."
+    assert selector_palette <= project_palette, (
+        f"Cores fora da paleta do projeto detectadas: {sorted(selector_palette - project_palette)}"
+    )
+
+    # Identidade Web 1.0: cantos retos, relevo 3D chanfrado, sombra sólida e acessibilidade ARIA
+    assert "border-radius: 0;" in RETRO_SELECT_CSS
+    assert "border-radius: 0;" in RETRO_SELECT_PORTAL_CSS
+    assert "border-color: #76766B #FFFFFF #FFFFFF #76766B;" in RETRO_SELECT_CSS
+    assert "border-color: #FFFFFF #76766B #76766B #FFFFFF;" in RETRO_SELECT_CSS
+    assert "box-shadow: 3px 3px 0 #9A988B;" in RETRO_SELECT_PORTAL_CSS
+    assert 'role="combobox"' in RETRO_SELECT_HTML
+    assert 'aria-haspopup="listbox"' in RETRO_SELECT_HTML
+
+    # Segurança contra XSS: nunca renderiza rótulos de anúncios via innerHTML
+    assert "innerHTML" not in RETRO_SELECT_JS
+    assert "textContent" in RETRO_SELECT_JS
+
+    # Nenhum st.selectbox padrão restante em app.py
+    app_source = APP_FILE.read_text(encoding="utf-8")
+    assert ".selectbox(" not in app_source
+    assert "retro_selectbox(" in app_source
+
+    # Geração estável de IDs para strings, inteiros e duplicatas
+    assert _build_option_ids(["score", "price_asc"]) == ["score", "price_asc"]
+    assert _build_option_ids([0, 1, 2]) == ["0", "1", "2"]
+    assert _build_option_ids(["a", "a"]) == ["0", "1"]
 
 
 def test_brand_identity_elements_and_all_home_categories_in_demo_mode() -> None:
