@@ -314,6 +314,36 @@ def test_streamlit_apptest_navigation_search_and_results(monkeypatch: pytest.Mon
     assert not at.exception
     assert at.session_state["sort_by"] == "price_asc"
 
+    # Testa filtro de preço funcionando imediatamente no primeiro clique em "Filtrar"
+    unfiltered_before = "\n".join(m.value for m in at.markdown)
+    assert "Mostrando 1–1 de 1" not in unfiltered_before
+
+    min_inputs = [ti for ti in at.text_input if ti.label == "Mín. (R$)"]
+    max_inputs = [ti for ti in at.text_input if ti.label == "Máx. (R$)"]
+    filter_btns = [btn for btn in at.button if btn.label == "Filtrar"]
+    clear_btns = [btn for btn in at.button if btn.label == "Limpar"]
+    assert len(min_inputs) == 1 and len(max_inputs) == 1
+    assert len(filter_btns) == 1 and len(clear_btns) == 1
+
+    min_inputs[0].set_value("3750")
+    max_inputs[0].set_value("3850")
+    filter_btns[0].click()
+    at.run()
+    assert not at.exception
+    assert at.session_state["filters"] == {"min": Decimal("3750"), "max": Decimal("3850")}
+    filtered_html = "\n".join(m.value for m in at.markdown)
+    assert "Lenovo IdeaPad Slim 5" in filtered_html
+    assert "Mostrando 1–1 de 1" in filtered_html
+
+    # Limpar remove o filtro imediatamente no primeiro clique
+    clear_btns_now = [btn for btn in at.button if btn.label == "Limpar"]
+    clear_btns_now[0].click()
+    at.run()
+    assert not at.exception
+    assert at.session_state["filters"] == {"min": None, "max": None}
+    unfiltered_after = "\n".join(m.value for m in at.markdown)
+    assert "Mostrando 1–1 de 1" not in unfiltered_after
+
 
 def test_retro_html_selector_uses_only_project_palette_and_safe_dom() -> None:
     import re

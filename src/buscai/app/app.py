@@ -794,9 +794,6 @@ def render_workspace() -> None:
     if ctx is not None:
         applied_budget = getattr(ctx, "applied_budget_brl", None)
 
-    groups = apply_price_filter(list(search_resp.products), st.session_state.filters)
-    sorted_groups = apply_sorting(groups, st.session_state.sort_by)
-
     # Coluna da esquerda (~35%) = Chat contínuo | Coluna da direita (~65%) = Produtos + Ordenação + Preço + SxS
     col_chat, col_products = st.columns([1.35, 2.50], gap="medium")
     with col_chat:
@@ -807,6 +804,8 @@ def render_workspace() -> None:
         )
     with col_products:
         render_sort_and_price_toolbar()
+        groups = apply_price_filter(list(search_resp.products), st.session_state.filters)
+        sorted_groups = apply_sorting(groups, st.session_state.sort_by)
         render_results_window(search_resp, sorted_groups, applied_budget_brl=applied_budget)
         render_product_advisor_tools(sorted_groups)
 
