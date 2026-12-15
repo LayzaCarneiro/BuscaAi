@@ -281,6 +281,22 @@ li[role="option"][aria-selected="true"],
   font-size: 12px !important;
   color: #333 !important;
   padding: 5px 12px !important;
+  border-radius: 0 !important;
+}
+.st-key-painel_modo details[open] > summary {
+  background-color: var(--navy) !important;
+  color: #FFF !important;
+  border-radius: 0 !important;
+}
+.st-key-painel_modo details[open] > summary:hover {
+  background-color: #0000C4 !important;
+  color: #FFF !important;
+}
+.st-key-painel_modo details[open] > summary p,
+.st-key-painel_modo details[open] > summary span,
+.st-key-painel_modo details[open] > summary svg {
+  color: #FFF !important;
+  fill: currentColor !important;
 }
 .mode-note { font-size: 12px; color: #333; margin-bottom: 6px; line-height: 1.4; }
 
