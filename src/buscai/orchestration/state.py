@@ -68,6 +68,7 @@ class SearchGraphState(TypedDict, total=False):
     profile_id: str | None
     limit: int
     conversation_history: tuple[Mapping[str, str], ...] | None
+    reconcile_chat_criteria: bool
 
     # Per-request call budget
     call_budget: RequestCallBudget

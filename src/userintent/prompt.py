@@ -32,6 +32,9 @@ REGRAS PRINCIPAIS
 14. Responda APENAS no schema estruturado solicitado.
 15. CONTINUIDADE CONVERSACIONAL (MULTI-TURN): Quando houver "Histórico recente da conversa" antes da mensagem atual:
    - Combine o histórico com a mensagem atual para produzir o UserIntent completo e atualizado.
+   - Uma hipótese ("e se eu abrir mão da marca?") não autoriza alterar critérios. Uma pergunta sobre as opções exibidas não substitui a intenção de compra.
+   - Em confirmações curtas, aplique somente a mudança aceita de forma inequívoca. Preserve exclusões e limites. "Pode ser outra marca mantendo os 16 GB" dispensa a marca sem excluí-la e mantém a RAM obrigatória.
+   - Se o usuário apenas perguntou se aumentar o teto ajudaria, não invente um novo teto. Só substitua o limite por um valor autorizado.
    - Preserve categoria, finalidade de uso, marcas, modelos, requisitos obrigatórios e orçamento rígido válidos do histórico que não tenham sido alterados ou cancelados explicitamente.
    - Incorpore novas preferências em preferred_features (ou marcas em brands) sem promovê-las a required_features sem exigência explícita.
    - Distinga estritamente dispensa/remoção de exclusão ativa:

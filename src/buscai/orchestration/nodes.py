@@ -143,6 +143,7 @@ def prepare_intent_and_plan_node(
             query_builder=deps.query_builder,
             budget_brl=state.get("budget_brl"),
             conversation_history=state.get("conversation_history"),
+            reconcile_chat_criteria=state.get("reconcile_chat_criteria", False),
             request_id=state.get("request_id"),
             limit=state.get("limit", 30),
         )

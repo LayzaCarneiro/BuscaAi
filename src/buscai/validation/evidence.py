@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 
 from buscai.search.models import Candidate
-from buscai.semantic.representation import extract_product_attributes
+from buscai.semantic.representation import RAM_UNIT_PATTERN, extract_product_attributes
 from buscai.validation.models import CandidateEvidenceMap, ExtractedEvidence
 
 
@@ -138,12 +139,29 @@ def extract_candidate_evidences(
             from_get_item=from_get_item,
         )
 
+    # Multiple capacities for a configurable listing do not identify the selected variant.
+    ram_keys = {"ram size", "ram", "memory", "system memory", "memória ram"}
+    ram_values = {
+        int(size) for name, values in candidate.aspects.items() if name.strip().casefold() in ram_keys
+        for value in values for size in re.findall(r"\b(\d+)\s*gb\b", value, re.I)
+    }
+    for text in (candidate.title, candidate.short_description or ""):
+        ram_values.update(int(size) for size in re.findall(r"\b(\d+)\s*gb\s*" + RAM_UNIT_PATTERN, text, re.I))
+        if re.search(r"\b\d+\s*(?:gb)?\s*(?:/|or|ou)\s*\d+\s*gb\s*" + RAM_UNIT_PATTERN, text, re.I):
+            contradictions["ram_gb"] = ("Capacidades alternativas de RAM",)
+    if len(ram_values) > 1:
+        contradictions.setdefault("ram_gb", tuple(f"{v} GB" for v in sorted(ram_values)))
     if attrs_full.ram_gb is not None and "ram_gb" not in contradictions:
         src, raw = _resolve_source_field(
             candidate,
             preferred_aspect_keys=("ram size", "ram", "memory", "system memory", "memória ram"),
             text_probe_token=f"{attrs_full.ram_gb}gb",
         )
+        if not attrs_aspects_only or attrs_aspects_only.ram_gb is None:
+            if attrs_title_only.ram_gb == attrs_full.ram_gb:
+                src, raw = "title", candidate.title
+            else:
+                src, raw = "short_description", candidate.short_description
         evidences["ram_gb"] = ExtractedEvidence(
             attribute="ram_gb",
             value=attrs_full.ram_gb,

@@ -289,8 +289,9 @@ _BUDGET_CLAUSE_RE = re.compile(
 )
 
 _SLASH_MEM_STORAGE_RE = re.compile(r"\b(\d{1,3})\s*gb\s*/\s*(\d{1,4}(?:[.,]\d+)?)\s*(gb|tb)\b", re.IGNORECASE)
+RAM_UNIT_PATTERN = r"(?:of\s+)?(?:ddr[345x]?|lpddr\d?[x]?|unified\s+memory|memory|ram)\b"
 _RAM_RE = re.compile(
-    r"\b(\d{1,3})\s*gb\s*(?:of\s+)?(?:ddr[345x]?|lpddr\d?[x]?|unified\s+memory|memory|ram)\b"
+    r"\b(\d{1,3})\s*gb\s*" + RAM_UNIT_PATTERN +
     r"|\b(?:ram|system\s+memory)\s*[:\-]?\s*(\d{1,3})\s*gb\b",
     re.IGNORECASE,
 )

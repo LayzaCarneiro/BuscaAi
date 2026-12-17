@@ -55,6 +55,11 @@ def _group_price_brl(group: Any) -> Decimal | None:
     return None
 
 
+def _includes_shipping(group: Any) -> bool:
+    score = getattr(group, "score_breakdown", None)
+    return bool(getattr(score, "shipping_known", False) and getattr(score, "total_cost_brl", None) is not None)
+
+
 def _fmt_brl(val: Decimal | None) -> str:
     if val is None:
         return "valor não informado"
@@ -74,6 +79,7 @@ class ToolRoutingDecision(BaseModel):
     ref_b: str | None = None
     question: str | None = None
     clarification_text: str | None = None
+    local_answer: str | None = None
     used_llm_tool_call: bool = False
 
 
@@ -175,13 +181,18 @@ def compare_product_groups(group_a: Any, group_b: Any) -> str:
     specs_b = ", ".join(f"{k}: {', '.join(v)}" for k, v in list(ctx_b.aspects.items())[:3] if v) or "ficha básica"
 
     diff_line = ""
-    if price_a is not None and price_b is not None:
+    if price_a is None or price_b is None:
+        diff_line = "Faltam preços em reais para comparar os totais."
+    elif _includes_shipping(group_a) != _includes_shipping(group_b):
+        diff_line = "Só uma opção inclui frete no valor informado. Não dá para comparar os totais."
+    else:
         diff = abs(price_a - price_b)
+        basis = "com frete" if _includes_shipping(group_a) else "sem contar o frete"
         if diff == 0:
-            diff_line = "Os dois saem pelo mesmo valor estimado."
+            diff_line = f"Os dois saem pelo mesmo valor estimado {basis}."
         else:
             cheaper_title = ctx_a.title if price_a < price_b else ctx_b.title
-            diff_line = f"Diferença de preço: {cheaper_title} custa {_fmt_brl(diff)} a menos."
+            diff_line = f"Diferença de preço: {cheaper_title} custa {_fmt_brl(diff)} a menos {basis}."
 
     better_title = ctx_a.title if score_a >= score_b else ctx_b.title
     verdict = (
@@ -271,10 +282,100 @@ _VAGUE_GIFT_RE = re.compile(
 )
 
 
+def _visible_recommendation(message: str, groups: Sequence[Any]) -> ToolRoutingDecision | None:
+    """Answer only unambiguous follow-ups about the currently visible list."""
+    price = re.fullmatch(
+        r"(?:tem (?:algum|um|alguma|uma)|qual (?:desses |deles )?(?:e )?[oa]) mais barat[oa]", message
+    )
+    # Resolve the comparison target, purpose and request separately, so word
+    # order can vary without diverting a new search or a constraint update.
+    words = set(re.findall(r"\w+", message))
+    programming = (
+        bool(words & {"programacao", "programar", "codar", "desenvolver"})
+        and bool(words & {"desses", "deles", "destes", "dessas", "esses", "essas", "dois"})
+        and bool(words & {"melhor", "vale", "recomenda", "indicaria", "escolheria", "recomendaria", "indica"})
+        and not words.intersection({"busque", "procure", "refaca", "pesquise", "exceto", "nao", "sem"})
+        and not re.search(r"\d|#|r\$", message)
+        and not re.search(r"\b(?:primeir[oa]|segund[oa]|terceir[oa]|ultim[oa])\b", message)
+        and all(item.key == "use" for item in read_criteria(message))
+    )
+    if not (price or programming):
+        return None
+    if len(groups) < 2 or ("dos dois" in message and len(groups) != 2):
+        return ToolRoutingDecision(action="clarify", clarification_text="Quais opções você quer comparar?")
+    costs = [(cost, i) for i, group in enumerate(groups, 1) if (cost := _group_price_brl(group)) is not None]
+    shipping = {_includes_shipping(groups[i - 1]) for _, i in costs}
+    basis = "com frete" if shipping == {True} else "sem contar o frete"
+    if price:
+        if len(costs) < 2:
+            text = "Não há dois valores em reais disponíveis para comparar."
+        elif len(shipping) > 1:
+            text = "Só alguns preços incluem frete. Ainda não dá para saber qual opção sai mais barata."
+        else:
+            minimum = min(costs)[0]
+            positions = ", ".join(f"#{i}" for cost, i in costs if cost == minimum)
+            text = f"Menor valor estimado {basis} entre as opções com preço em reais: {positions} ({_fmt_brl(minimum)})."
+    else:
+        lines = []
+        memory = {}
+        for i, group in enumerate(groups, 1):
+            offers = getattr(group, "offers", ())
+            if not offers:
+                continue
+            offer = next((o for o in offers if getattr(o, "is_best_offer_in_group", False)), offers[0])
+            aspects = getattr(offer, "aspects", None) or {}
+            specs = [
+                f"{key}: {', '.join(values)}" for key, values in aspects.items()
+                if _norm(key) in {"ram", "ram size", "memoria ram", "processor", "processador", "cpu", "ssd capacity"}
+                and values
+            ]
+            if specs:
+                lines.append(f"#{i} — " + ", ".join(specs))
+            ram = [v for k, values in aspects.items() if _norm(k) in {"ram", "ram size", "memoria ram"} for v in values]
+            validated = [e for e in getattr(getattr(offer, "validation", None), "criteria", ())
+                         if e.criterion_id.startswith("hard_feature:") and "ram" in e.criterion_id]
+            if validated:
+                confirmed = {e.evidence for e in validated if e.status == "satisfied" and e.source_field}
+                if len(confirmed) == 1 and all(e.status == "satisfied" for e in validated):
+                    evidence = confirmed.pop() or ""
+                    if matched := re.fullmatch(r"(\d+)\s*GB RAM", evidence, re.I):
+                        memory[i] = int(matched[1])
+                        if not ram:
+                            lines.append(f"#{i} — {evidence}")
+            elif len(ram) == 1 and (amount := re.fullmatch(r"([1-9]\d{0,3})\s*gb", _norm(ram[0]))):
+                memory[i] = int(amount[1])
+        text = "Para programação, compare memória RAM e processador. "
+        if len(memory) == len(groups) and list(memory.values()).count(max(memory.values())) == 1:
+            best = max(memory, key=memory.__getitem__)
+            text += (
+                f"Para usar várias ferramentas ao mesmo tempo, eu priorizaria a opção #{best} "
+                f"pela maior memória RAM anunciada ({memory[best]} GB). Isso não comprova melhor desempenho geral."
+            )
+        else:
+            same_ram = len(memory) == len(groups) and len(set(memory.values())) == 1
+            if same_ram and len(shipping) > 1:
+                text += "A RAM é a mesma, mas só alguns preços incluem frete. Eu confirmaria o custo total antes de escolher."
+            elif same_ram and len(costs) == len(groups):
+                minimum, position = min(costs)
+                if sum(cost == minimum for cost, _ in costs) == 1:
+                    text += (f"Com a mesma RAM anunciada, eu começaria pela opção #{position} "
+                             f"pelo menor preço estimado {basis} ({_fmt_brl(minimum)}). Isso não garante maior desempenho.")
+                else:
+                    text += "Há empate em RAM e preço mínimo. Vale conferir o processador de cada opção."
+            else:
+                text += "Não há evidência suficiente para afirmar qual é o melhor."
+        if lines:
+            text += "\nDados das ofertas exibidas:\n" + "\n".join(lines)
+    return ToolRoutingDecision(action="comparar_produtos", local_answer=text)
+
+
 def route_turn_deterministic(message: str, active_groups: Sequence[Any]) -> ToolRoutingDecision:
     """Roteador determinístico de ferramentas (0 consumo de cota; espelho fiel do Function Calling)."""
     clean = message.strip()
     norm_msg = _norm(clean)
+    recommendation = _visible_recommendation(norm_msg.rstrip(" ?!."), active_groups)
+    if recommendation is not None:
+        return recommendation
 
     if _VAGUE_GIFT_RE.match(clean):
         return ToolRoutingDecision(

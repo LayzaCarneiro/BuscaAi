@@ -28,26 +28,28 @@
 - **Validação por evidências e relaxamento (`src/buscai/validation/`):** distinção rígida entre *hard constraints* (orçamento máximo, categoria, marca exigida/excluída, condição funcional) e *soft preferences*, detecção de contradições entre título e `aspects`, enriquecimento seletivo via `getItem` e relaxamento controlado apenas de preferências flexíveis.
 - **Reranking multicritério e explicabilidade (`src/buscai/ranking/`):** ordenação determinística em dois níveis (grupos de produtos e ofertas individuais), fator de confiança por cobertura de evidências e justificativas em PT-BR ancoradas apenas em fatos observados.
 - **Orquestração stateless (`src/buscai/orchestration/`):** grafo `StateGraph` (LangGraph) compilado com `checkpointer=None` e `store=None`, bloqueando variáveis de tracing externo (`LANGSMITH_TRACING`, `LANGCHAIN_TRACING_V2`, etc.) em runtime.
-- **Agente Orquestrador com Function Calling e RAG Técnico Anti-Alucinação (`src/buscai/advisor/`):**
-  - *Tool Use* estruturado (`buscar_catalogo`, `comparar_produtos` e `consultar_ficha_produto`) com paridade determinística no Modo Demo.
-  - **Tira-Dúvidas Técnico por produto (RAG):** responde perguntas específicas usando exclusivamente os `localizedAspects` e `short_description` oficiais do item selecionado, com trava pré-LLM contra invenção de dados técnicos ausentes.
-  - **Explicador Ancorado:** sintetiza pareceres em linguagem simples respeitando os scores matemáticos reais e destacando *trade-offs* honestos.
-- **Workspace Unificado Split-View em Streamlit (`src/buscai/app/`):** interface inspirada na Web 1.0 dos anos 2000 com Chat contínuo à esquerda (`~35%`), **feedback de etapas em tempo real na busca Ao Vivo** (barra de progresso retrô + checklist vivo por estágio do grafo) e Produtos Ranqueados + Comparador Lado a Lado (`SxS`) + RAG Técnico ao vivo à direita (`~65%`), operando nos modos `demo`, `direct` ou `api`.
+- **Ferramentas de produto (`src/buscai/advisor/`)** — o roteamento determinístico distingue busca, comparação e consulta à ficha. O gateway direto também oferece function calling com Gemini no caminho sem `ChatState` e com produtos ativos. A consulta técnica usa os dados disponíveis do item. Uma ficha incompleta pode deixar perguntas sem resposta.
+- **Interface Streamlit (`src/buscai/app/`)** — reúne conversa, produtos ranqueados, comparação e consulta técnica. O gateway decide se o turno exige busca. Veja [como continuar a conversa pela API](#continuidade-da-conversa).
 - **API HTTP B2B FastAPI (`src/buscai/api/`):** endpoints `GET /v1/health`, `POST /v1/search` e `POST /v1/chat`, autenticação `X-API-Key` em tempo constante (`secrets.compare_digest`), rate limiter por cliente em memória (`HMAC-SHA256`), limite global de corpo HTTP (`413`), cabeçalhos defensivos (`nosniff`, `DENY`, `no-referrer`, `no-store`) e logs JSON sanitizados por allowlist.
 
 ```mermaid
 flowchart TD
-    U["Usuário no Streamlit / API (Texto Livre em PT-BR)"] --> A["1. Agente Orquestrador & NLU (Gemini Function Calling + Structured Outputs)"]
-    A -->|"Consulta vaga"| U
-    A -->|"Tool: comparar_produtos / consultar_ficha_produto"| R["RAG Técnico do Item (Ficha Oficial s/ Alucinação) & Comparador SxS"]
-    R --> U
-    A -->|"Extrai Filtros Rígidos"| F[("Filtros Matemáticos: Preço, Categoria, Condição")]
-    A -->|"Extrai Intenção"| E["2. Modelo de Embeddings (multilingual-e5-small / FastEmbed)"]
-    F --> H["3. Busca Híbrida em Tempo Real (eBay Browse API + Vetores L2 em Memória + Dedup)"]
-    E --> H
-    H -->|"Candidatos validados por evidência"| M["4. Motor de Re-ranking Multicritério (Preço, Frete, Vendedor e Match)"]
-    M -->|"Top Produtos + Fatores Objetivos"| X["5. Explicador Transparente (Parecer Ancorado + Trade-offs Honestos)"]
-    X -->|"Resultado Final + Justificativa"| U
+    U["Streamlit com estado de sessão"] --> G["Gateway da conversa"]
+    G -->|"Esclarecimento ou hipótese reconhecida"| U
+    G -->|"Referências válidas"| T["Comparação ou consulta técnica"]
+    T --> U
+    G -->|"Modo api"| A["POST /v1/chat"]
+    A --> P["Interpretar intenção e preparar plano"]
+    G -->|"Modo direct"| P
+    P -->|"Faltam critérios"| R["Montar resposta"]
+    P --> B["Buscar candidatos no eBay"]
+    B -->|"Com candidatos"| E["Processar embeddings e deduplicar"]
+    B -->|"Sem candidatos"| R
+    E --> V["Validar evidências e enriquecer seletivamente"]
+    V -->|"Sem opções aprovadas"| R
+    V -->|"Com opções aprovadas"| M["Ranquear grupos e ofertas"]
+    M --> R
+    R --> G
 ```
 
 ---
@@ -151,7 +153,7 @@ python scripts/run_e2e_search.py "fone bluetooth com ANC" --profile best_value -
 
 ## 5. Execução em Contêiner (Docker)
 
-O projeto fornece [`Dockerfile`](../Dockerfile), [`.dockerignore`](../.dockerignore) e [`.env.production.example`](../.env.production.example) preparados para implantação reproduzível:
+O [Dockerfile](../Dockerfile) empacota a API. O [contexto de build](../.dockerignore) permite apenas os módulos Python de produção, o catálogo de perfis, o script de pré-carga e os arquivos de empacotamento. O portal Streamlit é executado separadamente. Use [o modelo de configuração](../.env.production.example) para identificar as variáveis que serão injetadas em execução.
 
 - Base **`python:3.13-slim`** com usuário não privilegiado (`appuser`).
 - Dependências instaladas via `requirements.lock` (`--require-hashes --no-deps`).
@@ -165,6 +167,10 @@ docker build -t buscai-api:latest .
 # Executar injetando variáveis em runtime via gestor de segredos ou --env-file privado
 docker run --rm -p 8000:8000 --memory=4g --cpus=4 --env-file .env.production.local buscai-api:latest
 ```
+
+O primeiro build precisa de acesso ao registro da imagem base, ao índice de pacotes e ao repositório do modelo. Os hashes fixam as dependências Python. A etiqueta da imagem base e a revisão do modelo podem variar entre builds. Registre o digest da imagem validada antes de promover uma versão.
+
+Em outro terminal, use `curl -i http://127.0.0.1:8000/v1/health`. A prontidão é local. A resposta HTTP 200 confirma a inicialização dos componentes obrigatórios, sem verificar credenciais contra os provedores externos. Sem as chaves exigidas, a resposta esperada é HTTP 503 com `liveness` igual a `alive`.
 
 ---
 
@@ -200,7 +206,7 @@ docker run --rm -p 8000:8000 --memory=4g --cpus=4 --env-file .env.production.loc
 | `BUSCAAI_RATE_LIMIT_WINDOW_SECONDS` | Não | `60` | Duração da janela deslizante em segundos |
 | `BUSCAAI_SEARCH_DEFAULT_LIMIT` | Não | `10` | Limite padrão de grupos retornados (`1..50`) |
 | `BUSCAAI_SEARCH_MAX_LIMIT` | Não | `20` | Limite máximo de grupos retornados (`1..50`) |
-| `BUSCAAI_CHAT_MAX_HISTORY_MESSAGES` | Não | `12` | Máximo de turnos no histórico do `/v1/chat` |
+| `BUSCAAI_CHAT_MAX_HISTORY_MESSAGES` | Não | `12` | Máximo de mensagens no histórico do `/v1/chat` |
 | `BUSCAAI_CHAT_MAX_MESSAGE_CHARS` | Não | `500` | Limite de caracteres por mensagem |
 | `BUSCAAI_CHAT_MAX_HISTORY_TOTAL_CHARS` | Não | `4000` | Limite total de caracteres do histórico |
 | `BUSCAAI_LOG_LEVEL` | Não | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` ou `CRITICAL` |
@@ -215,8 +221,59 @@ docker run --rm -p 8000:8000 --memory=4g --cpus=4 --env-file .env.production.loc
   - **Liveness:** retorna `"liveness": "alive"` enquanto o processo HTTP responde.
   - **Readiness:** verifica 4 componentes obrigatórios (`api_auth`, `search_orchestrator`, `embeddings`, `tracing_policy`) e 1 opcional (`exchange_rate`), retornando **HTTP `200`** (`ready`) ou **HTTP `503`** (`not_ready`) sem realizar chamadas externas.
 - **`POST /v1/search`:** busca estruturada por consulta em linguagem natural, orçamento opcional em `BRL`, filtro por `profile_id` e limite de grupos.
-- **`POST /v1/chat`:** busca conversacional multi-turn com histórico sanitizado do usuário/assistente (sem retenção em disco nem envio de listagens eBay no contexto).
+- **`POST /v1/chat`** processa uma mensagem de busca com histórico opcional. Cada requisição é independente.
 - **Coleção Postman:** [`postman/BUSCAAI.postman_collection.json`](../postman/BUSCAAI.postman_collection.json).
+
+### Continuidade da conversa
+
+O cliente mantém a conversa. A API não recupera uma sessão por `request_id` nem guarda o estado do grafo entre requisições. Envie a mensagem atual em `message` e as mensagens anteriores em ordem cronológica em `conversation_history`. Por padrão, cabem 12 mensagens anteriores, 500 caracteres por mensagem e 4.000 caracteres no histórico. Os campos `budget_brl`, `profile_id` e `limit` são opcionais.
+
+```json
+{
+  "message": "Pode ser de qualquer marca, mas mantenha os 16 GB de RAM.",
+  "conversation_history": [
+    {"role": "user", "content": "Quero um notebook Acer com 16 GB de RAM."},
+    {"role": "assistant", "content": "Nenhuma opção atendeu aos critérios obrigatórios."}
+  ],
+  "criteria_version": "v1",
+  "budget_brl": 4000,
+  "limit": 5
+}
+```
+
+Para o próximo turno, use `conversation_context.assistant_turn_summary` como conteúdo da mensagem `assistant`. Reserve `assistant_message` para exibição. A API remove uma eventual repetição final da mensagem atual e filtra padrões de URLs, identificadores e trechos de anúncios no histórico. Esse filtro é heurístico. Evite reenviar listagens ou o conteúdo de `search_results`.
+
+Há duas opções independentes de integração.
+
+- **Critérios no corpo JSON** — `"criteria_version": "v1"` aplica os critérios explícitos reconhecidos na conversa após a extração da intenção e antes de combinar `budget_brl`. Omitir o campo mantém a interpretação habitual do histórico. O gateway de sessão em modo `api` envia a versão quando há histórico aproveitável. Atualize o servidor primeiro. Se ele rejeitar o campo com HTTP 422, o gateway informa a incompatibilidade sem repetir a busca com menos restrições.
+- **Diagnóstico no cabeçalho HTTP** — envie `X-BuscaAI-Advice: v1`, como faz o gateway em modo `api`. Em `all_rejected`, quando há avaliações disponíveis, o servidor devolve no cabeçalho de mesmo nome um objeto JSON com dados agregados. O corpo da resposta mantém o mesmo formato.
+
+Em modo `api`, o primeiro pedido sem histórico e a primeira busca de uma nova categoria preservam o formato original do gateway. Nesses casos, o teto digitado na mensagem depende da extração da intenção no servidor. O resumo na interface mostra os critérios reconhecidos pelo cliente. Para conferir o que foi aplicado, consulte `conversation_context.applied_budget_brl` e a validação das ofertas. Clientes HTTP podem enviar `criteria_version` desde o primeiro pedido e usar `budget_brl` para um teto inclusivo explícito.
+
+| `status` | Como interpretar a resposta |
+| --- | --- |
+| `clarification_needed` | Mostre `clarification_question` e aguarde o complemento. O campo `search_results` é nulo. |
+| `ok` | Use os grupos e ofertas de `search_results`. Confira `warnings`, critérios desconhecidos e eventuais preferências flexibilizadas. |
+| `no_results` | A consulta não retornou candidatos. Não há base para atribuir a ausência de resultados a um requisito específico. |
+| `all_rejected` | Houve candidatos, mas nenhum foi aprovado. A mensagem pode detalhar incompatibilidades e informações ausentes por critério. |
+
+Além do resumo, `conversation_context` informa categoria detectada, perfil, orçamento aplicado em reais e indicadores de esclarecimento e flexibilização. Esses metadados não representam todos os critérios ativos.
+
+### Evidências e alternativas
+
+Em cada oferta retornada, `validation.criteria` registra as avaliações e `validation.unknown_criteria` identifica lacunas. Por exemplo, capacidades de RAM conflitantes no título e nos atributos ou variantes como “8/16 GB RAM” impedem confirmar uma capacidade única. Informação ausente ou contraditória não comprova incompatibilidade.
+
+No diagnóstico de rejeições, `evaluated` conta avaliações de candidatos, `unknown` conta candidatos com requisito obrigatório desconhecido e `over_limit` conta os que violam o teto, inclusive quando o valor é igual a um limite exclusivo. Os motivos podem se sobrepor. Somar as contagens pode contar o mesmo anúncio mais de uma vez. Já `brand_only` exige que a marca seja o único bloqueio obrigatório e que nenhum requisito obrigatório esteja em aberto.
+
+Quando o teto em reais é o único bloqueio e os demais requisitos obrigatórios estão confirmados, `nearest_brl` indica o menor total observado com frete conhecido. Entre candidatos sem total confirmado, `item_floor_brl` indica apenas o menor preço do produto. Os dois campos podem coexistir ou ser nulos. Esses valores descrevem os candidatos avaliados e não garantem disponibilidade, custo final ou sucesso de uma nova busca.
+
+### Estado da sessão no Streamlit
+
+O Streamlit mantém em `st.session_state` a conversa visível e um `ChatState` separado para planejar buscas. Ele registra critérios e sua origem, histórico útil, busca pendente, última busca concluída e proposta a confirmar. O gateway compacta mensagens compatíveis e verifica se os critérios ainda podem ser reconstruídos após a sanitização. Se perder informação essencial, pede que o usuário reúna os requisitos em uma mensagem.
+
+Após uma busca sem opções, perguntas reconhecidas como “O que faltou?” ou “E se eu aumentar o teto?” podem ser respondidas com o diagnóstico anterior, sem consultar o catálogo ou alterar os critérios. Uma confirmação curta vale para a proposta imediatamente anterior. Aceitar outras marcas dispensa a exigência da marca original sem excluí-la. A interface pode pedir confirmação antes de pesquisar com os ajustes.
+
+Comparações e consultas por número dependem de uma lista válida da geração atual. Mudar de categoria invalida referências anteriores e separa o histórico usado no planejamento. Mudar de modo reinicia o estado da conversa. O gateway ignora respostas de turnos superados. Essas decisões locais dependem dos padrões de linguagem reconhecidos pelo cliente e não fazem parte do contrato de `POST /v1/chat`.
 
 ---
 
@@ -224,7 +281,7 @@ docker run --rm -p 8000:8000 --memory=4g --cpus=4 --env-file .env.production.loc
 
 ```bash
 # Suíte offline completa (sem chamadas externas nem modelo pesado)
-pytest -p no:cacheprovider -m "not ebay_live and not semantic_real" -q
+pytest -p no:cacheprovider -m "not gemini_live and not ebay_live and not semantic_real" -q
 
 # Testes com o modelo real intfloat/multilingual-e5-small (cache local)
 pytest -p no:cacheprovider -v -m semantic_real
@@ -246,5 +303,5 @@ pip check
 1. **Consumo de memória por worker (~`1.5–1.6 GB` RSS):** cada processo que carrega `intfloat/multilingual-e5-small` via `torch` consome cerca de `1.2–1.3 GB` adicionais de RAM (`>= 4 GB RAM` recomendados por réplica com `--workers 1`).
 2. **Contenção de CPU em alta concorrência (CPU-only):** em ambiente exclusivamente CPU, múltiplas requisições simultâneas concorrem pelo paralelismo interno do PyTorch na inferência E5; recomenda-se calibrar `OMP_NUM_THREADS` e `TORCH_NUM_THREADS` no hardware alvo.
 3. **Estado local ao processo (`InMemoryRateLimiter` e `QuotaGuard`):** por restrição arquitetural (sem Redis ou banco de dados), contadores de rate limit e cota diária eBay não são compartilhados entre múltiplas réplicas; em deploys com mais de 1 réplica, o limite `EBAY_DAILY_QUOTA_LIMIT` deve ser dividido entre as réplicas.
-4. **Cache cambial local ao processo (`BcbPtaxExchangeRateProvider`):** a cotação PTAX do Banco Central é renovada automaticamente a cada `24h` em memória por réplica, caindo para `USD_BRL_RATE` caso a rede ao BCB esteja bloqueada no ambiente.
+4. **Cache cambial local ao processo (`BcbPtaxExchangeRateProvider`)** — após o TTL padrão de 24 horas, uma consulta pode disparar a atualização da PTAX. Em caso de falha, o provedor pode reutilizar a cotação anterior ou recorrer a `USD_BRL_RATE`. A conversão é estimada.
 5. **Observabilidade por logs JSON:** a aplicação emite logs estruturados em `stdout`, sem endpoint nativo `/metrics` (Prometheus); métricas agregadas devem ser extraídas no coletor de logs da infraestrutura.

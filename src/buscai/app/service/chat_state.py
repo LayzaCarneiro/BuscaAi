@@ -53,6 +53,13 @@ class CompletedSearch:
     facts: dict[str, Fact]
     has_results: bool
     applied_profile: str | None
+    diagnosis: str = ""
+    offer_other_brands: bool = False
+    confirm_search: bool = False
+    suggestion: str = ""
+    # Aggregate prices of candidates blocked only by budget. No listing data.
+    nearest_brl: Decimal | None = None
+    item_floor_brl: Decimal | None = None
 
 
 @dataclass
@@ -73,6 +80,7 @@ class ChatState:
     results_stale: bool = False
     details: ResultDetails = field(default_factory=ResultDetails)
     latest_turn: int = 0
+    confirmation: Literal["brand", "search"] | None = None
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
     def invalidate_references(self) -> None:
@@ -88,6 +96,7 @@ class ChatState:
         self.history = ()
         self.pending = None
         self.completed = None
+        self.confirmation = None
         self.results_stale = False
         self.invalidate_references()
 
@@ -105,6 +114,34 @@ class Transition:
 def value(facts: dict[str, Fact], key: str) -> str | Decimal | None:
     fact = facts.get(key)
     return fact.criterion.value if fact else None
+
+
+def search_summary(facts: dict[str, Fact], fallback: str) -> str:
+    """Render the criteria actually applied, never an isolated confirmation."""
+    category = value(facts, "category")
+    if not category:
+        return fallback
+    parts = [str(category).capitalize()]
+    for key, fact in facts.items():
+        item = fact.criterion
+        if item.value is None or item.kind == "waiver" or key in {"category", "profile"}:
+            continue
+        label = str(item.value).replace("GB RAM", " GB de RAM").replace("GB SSD", " GB SSD")
+        if key.startswith("brand:"):
+            label = label.upper() if len(label) <= 2 else label.title()
+        elif key in {"ceiling", "floor"} and isinstance(item.value, Decimal):
+            if key == "ceiling":
+                bound = "até" if item.inclusive else "abaixo de"
+            else:
+                bound = "a partir de" if item.inclusive else "acima de"
+            amount = f"{item.value:,.2f}".translate(str.maketrans(",.", ".,"))
+            label = f"{bound} R$ {amount}"
+        if item.kind == "preference":
+            label = f"preferência por {label}"
+        elif item.kind == "exclusion":
+            label = f"sem {label}"
+        parts.append(label)
+    return " · ".join(parts)
 
 
 def _missing(facts: dict[str, Fact]) -> set[str]:
@@ -133,11 +170,12 @@ def transition(
 ) -> Transition:
     changes: dict[str, Criterion] = {}
     invalid = False
-    for item in read_criteria(message):
+    category = value(state.facts, "category")
+    for item in read_criteria(message, prior_category=category if isinstance(category, str) else None):
         if item.key == "unsupported":
             return Transition(
                 "clarify", state.facts,
-                "Não consigo aplicar essa restrição com segurança. Reformule o requisito e os demais critérios que ainda valem.",
+                "Não consigo aplicar essa restrição com segurança. Pode esclarecer só esse ponto? Mantive os critérios anteriores.",
                 commit=False,
             )
         if item.key == "ambiguous" or (item.key in changes and changes[item.key] != item):
@@ -191,6 +229,12 @@ def transition(
     text = normalize(message)
     mutated = bool(changes or budget_changed or profile_changed)
     explicit_search = bool(_SEARCH.search(text))
+    # A neutral answer to our optional details question is sufficient to
+    # proceed. It must never waive a previously supplied constraint.
+    if pending and pending.reason == "criteria" and _missing(previous) == {"details"}:
+        explicit_search |= bool(re.fullmatch(
+            r"(?:nao tenho preferencias?|sem preferencias?|tanto faz|nenhuma preferencia)[.! ]*", text.strip()
+        ))
     complete_query = "category" in changes and not _missing({
         key: fact for key, fact in facts.items() if fact.turn == turn
     })

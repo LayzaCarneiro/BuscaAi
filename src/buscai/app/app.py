@@ -21,6 +21,7 @@ for _candidate_path in (str(_SRC_DIR), str(_APP_DIR)):
     if _candidate_path not in sys.path:
         sys.path.insert(0, _candidate_path)
 
+from buscai.api.chat import ram_evidence_note  # noqa: E402
 from buscai.app.service.agent_gateway import (  # noqa: E402
     GatewayMode,
     ask_agent,
@@ -28,7 +29,7 @@ from buscai.app.service.agent_gateway import (  # noqa: E402
     inspect_gateway_status,
     verify_admin_passcode,
 )
-from buscai.app.service.chat_state import ChatState, value as criterion_value  # noqa: E402
+from buscai.app.service.chat_state import ChatState, search_summary, value as criterion_value  # noqa: E402
 from buscai.app.ui import components as c  # noqa: E402
 from buscai.app.ui.retro_select import retro_selectbox  # noqa: E402
 from buscai.app.ui.styles import GLOBAL_CSS  # noqa: E402
@@ -475,19 +476,23 @@ def process_pending(*, chat_slot: Any | None = None) -> None:
 
     if reply.kind == "results" and reply.payload is not None:
         ss.search_result = reply.payload
-        ss.last_user_query = user_msg
+        ss.last_user_query = search_summary(state.facts, user_msg)
         ss.ai_summary = reply.ai_summary
         ss.rag_qa_result = None
         ss.cmp_result = None
         ss.filters = {"min": None, "max": None}
         ss.filter_error = None
         ss.result_page = 1
-        total_p = reply.payload.search_results.total_products if reply.payload.search_results else 0
-        found_msg = (
-            "Pronto! Encontrei 1 boa opção que combina com o que você pediu."
-            if total_p == 1
-            else f"Pronto! Separei {total_p} boas opções que combinam com o que você pediu."
-        )
+        results = reply.payload.search_results
+        total_p = results.total_products if results else 0
+        found_msg = "Encontrei uma opção." if total_p == 1 else f"Separei {total_p} opções para você comparar."
+        if results and results.products:
+            if reply.brand_released:
+                found_msg += " Considerei outras marcas e mantive os demais critérios."
+            if note := ram_evidence_note(results.products[0]):
+                found_msg += f" Sobre a primeira opção, {note[0].lower()}{note[1:]}"
+            if results.exchange_rate_info and results.exchange_rate_info.source != "bcb_ptax":
+                found_msg += " Usei uma taxa de referência para o câmbio, sem confirmação da PTAX atual."
         ss.messages.append(
             {
                 "role": "agent",

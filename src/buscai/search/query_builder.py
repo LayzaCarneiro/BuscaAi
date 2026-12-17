@@ -16,6 +16,7 @@ from buscai.config import Settings
 from buscai.pricing import CurrencyConverter, ExchangeRateInfo, FixedEnvExchangeRateProvider
 from buscai.search.models import SearchQuery
 from userintent.budget import merge_explicit_budget
+from userintent.chat_criteria import apply_explicit_chat_criteria
 from userintent.schema import UserIntent
 
 _TWO_DECIMALS = Decimal("0.01")
@@ -1232,6 +1233,7 @@ def build_search_plan_from_text(
     conversation_history: Sequence[Mapping[str, str]] | None = None,
     request_id: str | None = None,
     limit: int = 30,
+    reconcile_chat_criteria: bool = False,
 ) -> IntentQueryPlanResult:
     """Fluxo integrado da Etapa 3: Texto PT-BR -> IntentExtractor -> UserIntent -> QueryBuilder -> SearchPlan."""
     if not isinstance(user_text, str) or not user_text.strip():
@@ -1247,6 +1249,8 @@ def build_search_plan_from_text(
     if not isinstance(raw_intent, UserIntent):
         raise TypeError("O extrator deve retornar uma instância validada de UserIntent.")
 
+    if reconcile_chat_criteria:
+        raw_intent = apply_explicit_chat_criteria(raw_intent, cleaned_input, conversation_history)
     reconciled_intent = (
         merge_explicit_budget(
             raw_intent,

@@ -147,13 +147,8 @@ def test_pending_and_completed_search_actions_with_direct_planner(api_search):
     assert value(state.facts, "ceiling") is None
     assert counts == before
 
-    # The original RAM requirement and the superseded cap shared the same block.
-    assert send("Busque agora", state, client=client).kind == "clarification"
-    assert counts == before
-    assert send(
-        "Notebook para programar, 16 GB obrigatórios, sem limite de orçamento, não quero Lenovo, procure agora",
-        state, client=client,
-    ).kind == "no_results"
+    # The explicit waiver supersedes the cap without discarding RAM from its source.
+    assert send("Busque agora", state, client=client).kind == "no_results"
     assert intents[-1].price.max_price is None
     assert intents[-1].required_features == ["16GB RAM"]
     assert intents[-1].excluded_brands == ["lenovo"]
@@ -1003,22 +998,75 @@ def test_independent_http_chat_keeps_baseline_extractor_output(api_search, histo
     assert len(intents) == 1 and intents[0] == request.node.callspec.params["api_search"]
 
 
-def test_api_blocks_criteria_that_need_local_reconciliation_and_checks_use_origin(api_search):
-    client, calls, _ = api_search
+def test_api_reconciles_new_ram_and_checks_use_origin(api_search):
+    client, calls, intents = api_search
     state = ChatState("api")
     assert send("Tem notebook Lenovo até 4000?", state, client=client).kind == "no_results"
     before = calls.copy()
     assert send("16 GB obrigatórios", state, client=client).kind == "updated"
-    assert send("Refaça a busca", state, client=client).kind == "clarification"
     assert calls == before
+    assert send("Refaça a busca", state, client=client).kind == "no_results"
+    assert intents[-1].required_features == ["16GB RAM"]
+    assert not intents[-1].preferred_features
+    assert intents[-1].category == "notebook" and intents[-1].price.max_price == 4000
+
+
+def test_api_checks_use_origin(api_search):
+    client, calls, _ = api_search
     state = ChatState("api")
     assert send("Tem notebook Lenovo até 4000?", state, client=client).kind == "no_results"
-    before = calls.copy()
     assert send("Notebook para estudar", state, client=client).kind == "no_results"
     before = calls.copy()
     env = {**API, "BUSCAAI_CHAT_MAX_HISTORY_MESSAGES": "0"}
     assert send("Busque notebook", state, env=env, client=client).kind == "clarification"
     assert calls == before
+
+
+def test_api_rejects_unknown_criteria_version_before_extraction(api_search):
+    client, calls, _ = api_search
+    response = client.post("/v1/chat", headers={"X-API-Key": API["BUSCAAI_UI_API_KEY"]}, json={
+        "message": "Busque notebook", "criteria_version": "v2",
+    })
+    assert response.status_code == 422
+    assert not calls
+
+
+def test_api_cannot_replay_mixed_turn_after_ram_source_is_pruned(api_search):
+    client, calls, intents = api_search
+    state = ChatState("api")
+    assert send("Notebook para estudar até 4000", state, client=client).kind == "no_results"
+    assert send("Prefiro Lenovo e pelo menos 16 GB", state, client=client).kind == "updated"
+    assert send("Refaça a busca", state, client=client).kind == "no_results"
+    assert intents[-1].preferred_features == ["lenovo"] and not intents[-1].brands
+    assert intents[-1].required_features == ["16GB RAM"]
+    assert send("Não precisa ser Lenovo", state, client=client).kind == "updated"
+    before = calls.copy()
+    env = {**API, "BUSCAAI_CHAT_MAX_HISTORY_MESSAGES": "2"}
+    assert send("Busque notebook para estudar", state, env=env, client=client).kind == "clarification"
+    assert calls == before
+
+
+@pytest.mark.parametrize("mode", ["api", "direct"])
+@pytest.mark.parametrize("ram", ["16 GB", "16 GB de RAM"])
+@pytest.mark.parametrize("waiver", ["Não precisa ser Lenovo", "Não tenho preferência de marca"])
+def test_mixed_brand_and_ram_survive_waiver_and_budget_change(api_search, mode, ram, waiver):
+    client, calls, intents = api_search
+    state = ChatState(mode)
+    assert send("Notebook para estudar até R$ 4.000", state, client=client).kind == "no_results"
+    before = calls.copy()
+    assert send(f"Prefiro Lenovo e pelo menos {ram}", state, client=client).kind == "updated"
+    assert state.facts["brand:lenovo"].criterion.kind == "preference"
+    assert state.facts["feature:ram"].criterion.kind == "requirement"
+    assert send(waiver, state, client=client).kind == "updated"
+    assert calls == before
+    for ceiling in (4000, 4500):
+        if ceiling == 4500:
+            assert send("Posso aumentar o orçamento para R$ 4.500", state, client=client).kind == "updated"
+        assert send("Refaça a busca", state, client=client).kind == "no_results"
+        intent = intents[-1]
+        assert intent.category == "notebook" and intent.price.max_price == ceiling
+        assert intent.required_features == ["16GB RAM"]
+        assert not intent.preferred_features and not intent.brands and not intent.excluded_brands
 
 
 @pytest.mark.parametrize(("update", "waiver"), [
@@ -1038,29 +1086,25 @@ def test_api_waiver_releases_new_obligation_and_excludes_its_source(listed, upda
     with httpx.Client(transport=httpx.MockTransport(remote)) as client:
         assert send("Notebook para estudar até 4000", state, client=client).kind == "results"
         assert send(update, state, client=client).kind == "updated"
-        assert send("Refaça a busca", state, client=client).kind == "clarification"
-        assert len(bodies) == 1
+        assert send("Refaça a busca", state, client=client).kind == "results"
+        assert bodies[-1]["criteria_version"] == "v1"
+        assert len(bodies) == 2
         assert send(waiver, state, client=client).kind == "updated"
         assert send("Busque notebook para estudar até 4000", state, client=client).kind == "results"
-        assert len(bodies) == 2
+        assert len(bodies) == 3
         assert update not in [turn["content"] for turn in bodies[-1]["conversation_history"]]
 
 
-def test_api_waiver_keeps_other_requirement_from_shared_origin(listed):
-    bodies = []
-
-    def remote(req):
-        bodies.append(json.loads(req.content))
-        return httpx.Response(200, json=listed.model_dump(mode="json"))
-
+def test_api_waiver_keeps_other_requirement_from_shared_origin(api_search):
+    client, calls, intents = api_search
     state = ChatState("api")
-    with httpx.Client(transport=httpx.MockTransport(remote)) as client:
-        assert send("Notebook para estudar, só novo, 16 GB obrigatórios", state, client=client).kind == "results"
-        assert send("Não precisa ser novo", state, client=client).kind == "updated"
-        assert send("Refaça a busca de notebook para estudar", state, client=client).kind == "clarification"
-        assert len(bodies) == 1
-        assert send("Refaça a busca de notebook para estudar com 16 GB RAM", state, client=client).kind == "results"
-        assert all("só novo" not in turn["content"] for turn in bodies[-1]["conversation_history"])
+    assert send("Notebook para estudar, só novo, 16 GB obrigatórios", state, client=client).kind == "no_results"
+    before = calls.copy()
+    assert send("Não precisa ser novo", state, client=client).kind == "updated"
+    assert calls == before
+    assert send("Refaça a busca de notebook para estudar", state, client=client).kind == "no_results"
+    assert intents[-1].condition is None
+    assert intents[-1].required_features == ["16GB RAM"]
 
 
 def test_api_home_examples_keep_original_single_turn_queries(listed):
@@ -1071,6 +1115,7 @@ def test_api_home_examples_keep_original_single_turn_queries(listed):
                  if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
                  and node.target.id == "QUICK_EXAMPLES")
     queries = {entry[-1] for entry in (*CATEGORIES, *quick)} | {
+        "Notebook 16gb acer até R$ 4.000",
         "notebook 16GB RAM até R$ 4.500 para programar",
         "Você tem notebook Lenovo até 4000?",
         "Notebook só Lenovo até 4000",
@@ -1091,6 +1136,7 @@ def test_api_home_examples_keep_original_single_turn_queries(listed):
             assert send(query, ChatState("api"), client=client).kind == "results", query
             assert bodies[-1]["message"] == query and not bodies[-1]["conversation_history"]
             assert "budget_brl" not in bodies[-1]
+            assert "criteria_version" not in bodies[-1]
 
 
 def test_refused_category_keeps_active_references(listed):
@@ -1102,6 +1148,22 @@ def test_refused_category_keeps_active_references(listed):
         assert send("Agora quero monitor até 2000, até 2500", state, client=client).kind == "clarification"
         assert state.references_valid and state.generation == old_generation and not state.results_stale
         assert value(state.facts, "category") == "notebook"
+
+
+@pytest.mark.parametrize("mode", ["api", "direct"])
+def test_explicit_veto_keeps_ram_from_mixed_brand_turn(api_search, mode):
+    client, calls, intents = api_search
+    state = ChatState(mode)
+    assert send("Notebook para estudar até 4000", state, client=client).kind == "no_results"
+    before = calls.copy()
+    assert send("Prefiro Lenovo e pelo menos 16 GB", state, client=client).kind == "updated"
+    assert send("Não quero Lenovo", state, client=client).kind == "updated"
+    assert calls == before
+    assert send("Refaça a busca", state, client=client).kind == "no_results"
+    intent = intents[-1]
+    assert intent.excluded_brands == ["lenovo"] and not intent.brands
+    assert not intent.preferred_features
+    assert intent.required_features == ["16GB RAM"] and intent.price.max_price == 4000
 
 
 def test_preference_waiver_and_user_veto_stay_distinct_at_planner(api_search):
@@ -1411,3 +1473,230 @@ def test_direct_rag_explicit_budget_once_per_item_and_generation(monkeypatch, fa
         assert result_in_chat.kind == "tool_answer"
         assert item.item_id in state.details.items
         assert calls["getItem_logical"] == 2 and calls["oauth_attempt"] == 1
+
+
+@pytest.mark.parametrize("change", ["Smartphone até 3000", "Quero um smartphone"])
+def test_category_discards_previous_unlabeled_ram(listed, change):
+    bodies = []
+
+    def remote(req):
+        bodies.append(json.loads(req.content))
+        return httpx.Response(200, json=listed.model_dump(mode="json"))
+
+    state = ChatState("api")
+    with httpx.Client(transport=httpx.MockTransport(remote)) as client:
+        assert send("Notebook até 4000", state, client=client).kind == "results"
+        assert send("Pelo menos 16 GB", state, client=client).kind == "updated"
+        if send(change, state, client=client).kind == "clarification":
+            assert send("Busque agora", state, client=client).kind == "results"
+        assert len(bodies) == 2
+        assert "16 GB" not in str(bodies[-1])
+        assert "16 GB" not in str(state.history)
+
+
+def test_brand_replay_retires_global_waiver_after_choice():
+    from userintent.chat_criteria import apply_explicit_chat_criteria, collect_chat_criteria
+
+    history = [{"role": "user", "content": "Notebook, qualquer marca"}]
+    message = "Prefiro Dell. Também considero Framework."
+    changes, _ = collect_chat_criteria(message, history)
+    assert "brand:*" not in changes
+    intent = UserIntent(category="notebook", query="notebook", brands=["Framework", "Lenovo"])
+    result = apply_explicit_chat_criteria(intent, message, history)
+    assert result.brands == ["Framework"] and "dell" in result.preferred_features
+
+
+@pytest.mark.parametrize("message", ["Não precisa ser Lenovo", "Não quero Lenovo", "Qualquer marca"])
+def test_stale_open_query_cannot_restore_brand(message):
+    from userintent.chat_criteria import apply_explicit_chat_criteria
+
+    history = [{"role": "user", "content": "Mochila Lenovo"}]
+    intent = UserIntent(category="mochila", query="mochila", brands=["Lenovo"], search_query_en="Lenovo backpack")
+    result = apply_explicit_chat_criteria(intent, message, history)
+    assert not result.brands
+    assert "lenovo" not in (result.search_query_en or "").lower()
+
+
+@pytest.mark.parametrize("old_brands", [[], ["Lenovo"]])
+def test_new_preference_after_global_waiver_does_not_revive_old_brand(old_brands):
+    from userintent.chat_criteria import apply_explicit_chat_criteria
+
+    history = [{"role": "user", "content": text} for text in ("Mochila Lenovo", "Qualquer marca")]
+    intent = UserIntent(
+        category="mochila", query="mochila", brands=old_brands,
+        search_query_en="Lenovo backpack", preferred_features=["Lenovo", "impermeável"],
+    )
+    result = apply_explicit_chat_criteria(intent, "Prefiro Dell", history)
+    assert not result.brands
+    assert result.search_query_en is None
+    assert result.preferred_features == ["impermeável", "dell"]
+
+
+@pytest.mark.parametrize("mode", ["api", "direct"])
+@pytest.mark.parametrize("answer", ["Flexibilize", "Pode ser", "Pode ser sem marca definida",
+                                    "Troque só a marca e mantenha os 16 GB"])
+def test_consultative_brand_recovery(api_search, mode, answer, monkeypatch):
+    # Legacy backend returns a rejection count without per-criterion diagnostics.
+    search = gateway._search_reply
+
+    def legacy(*args, **kwargs):
+        result = search(*args, **kwargs)
+        assert result.kind == "no_results"
+        payload = result.payload.model_copy(update={"status": "all_rejected", "assistant_message": "Sem opções."})
+        return replace(result, payload=payload, text="Não consegui confirmar as especificações.")
+
+    monkeypatch.setattr(gateway, "_search_reply", legacy)
+    client, calls, intents = api_search
+    state = ChatState(mode)
+    first = send("Notebook 16gb acer até R$ 4.000", state, client=client)
+    assert first.kind == "no_results" and "Acer" in first.text and "16 GB" in first.text
+    before = calls.copy()
+    for question in ("O que está faltando?", "Qual requisito não foi atendido?", "Mostre os mais próximos"):
+        assert "Acer" in send(question, state, client=client).text
+    assert before == calls
+    output = send(answer, state, client=client)
+    if output.kind == "updated":
+        assert calls == before
+        output = send("sim", state, client=client)
+    assert output.kind == "no_results"
+    assert calls["gemini_attempt"] == before["gemini_attempt"] + 1
+    assert not intents[-1].brands and not intents[-1].excluded_brands
+    assert intents[-1].price.max_price == 4000
+    assert "16GB RAM" in intents[-1].required_features
+    assert intents[-1].category == "notebook"
+
+
+@pytest.mark.parametrize("verb", ["preciso de ", ""])
+def test_consultative_lenovo_memory(api_search, verb):
+    client, _, intents = api_search
+    state = ChatState("api")
+    send("Quero comprar um notebook.", state, client=client)
+    output = send(f"Vou estudar e programar. Tenho até R$ 4.000. Prefiro Lenovo e {verb}pelo menos 16 GB de RAM.",
+                  state, client=client)
+    assert output.kind == "no_results"
+    assert state.facts["brand:lenovo"].criterion.kind == "preference"
+    assert "16GB RAM" in intents[-1].required_features
+    assert intents[-1].price.max_price == 4000
+
+
+def test_consultative_refusal_and_category_change(api_search):
+    client, calls, _ = api_search
+    state = ChatState("api")
+    send("Notebook Acer com 16 GB", state, client=client)
+    before = calls.copy()
+    assert "manter a marca" in send("Não abro mão da Acer", state, client=client).text
+    assert send("Flexibilize", state, client=client).kind == "clarification"
+    assert calls == before
+    send("Smartphone até R$ 3.000", state, client=client)
+    assert "brand:acer" not in state.facts and "feature:ram" not in state.facts
+    assert "Acer" not in send("O que está faltando?", state, client=client).text
+
+
+def test_consultative_ram_and_exclusion_survive_waiver(api_search):
+    client, calls, intents = api_search
+    state = ChatState("api")
+    send("Notebook 16gb acer, não quero Dell", state, client=client)
+    before = calls.copy()
+    assert send("Não abro mão dos 16 GB", state, client=client).kind == "updated"
+    send("Pode ser sem marca definida", state, client=client)
+    assert calls == before
+    send("Sim", state, client=client)
+    assert "16GB RAM" in intents[-1].required_features
+    assert [b.lower() for b in intents[-1].excluded_brands] == ["dell"]
+    assert not intents[-1].brands
+
+
+@pytest.mark.parametrize("phrase", ["Pode ser outra marca mantendo os 16 GB", "Libere a marca e mantenha os 16 GB",
+                                    "Pode ser sem marca", "Abro mão da marca", "Dispenso a marca",
+                                    "Tanto faz a marca", "Pode ser qualquer outra marca"])
+def test_brand_waiver_preserves_memory_and_waits_for_confirmation(api_search, phrase):
+    client, calls, intents = api_search
+    state = ChatState("api")
+    send("Notebook 16gb HP até R$ 4.000", state, client=client)
+    before = calls.copy()
+    send(phrase, state, client=client)
+    assert "brand:*" in state.facts and "brand:hp" not in state.facts
+    assert calls == before
+    send("sim", state, client=client)
+    assert not intents[-1].brands and "16GB RAM" in intents[-1].required_features
+
+
+def test_empty_results_do_not_trigger_search_or_stale_references(api_search):
+    client, calls, intents = api_search
+    state = ChatState("api")
+    first = send("Notebook 16gb HP até R$ 4.000", state, client=client)
+    assert "outras marcas" not in first.text
+    before = calls.copy()
+    for question in ("Mostre alternativas", "Mostre os resultados mais próximos", "Por que foram rejeitados?",
+                     "Quais requisitos não foram atendidos?", "Compare #1 e #2", "O #1 tem SSD?",
+                     "Tem algum mais barato?", "Qual desses é melhor para programar?", "Qual é o mais leve?"):
+        answer = send(question, state, client=client)
+        assert "lista atual" not in answer.text and answer.kind == "clarification", question
+    send("Não abro mão dos 16 GB", state, client=client)
+    send("sim", state, client=client)
+    assert before == calls
+    send("Posso aumentar o orçamento para R$ 4.500", state, client=client)
+    send("sim", state, client=client)
+    assert intents[-1].price.max_price == 4500
+    send("Quero uma cafeteira", state, client=client)
+    assert "lista atual" not in send("O que está faltando?", state, client=client).text
+
+
+@pytest.mark.parametrize("text,key", [
+    ("Notebook 16gb acer para estudar ou trabalhar até R$ 4.000", "brand:acer"),
+    ("Cafeteira delonghi até R$ 2.000", "brand:delonghi"), ("Tênis nike corrida até R$ 600", "brand:nike"),
+    ("Não abro mão do SSD 512GB", "feature:ssd"), ("Não abro mão do ANC", "feature:anc"),
+    ("Não abro mão de tela OLED", "feature:oled"),
+])
+def test_category_and_requirement_phrasing(text, key):
+    from userintent.chat_criteria import read_criteria
+    assert any(item.key == key and item.kind == "requirement" for item in read_criteria(text))
+
+
+@pytest.mark.parametrize("refusal", [
+    "Outra marca não", "Não, outra marca não", "Não quero outra marca",
+    "Não troque a marca", "Não aceito qualquer marca", "Não pode ser de qualquer marca",
+])
+def test_brand_refusal_survives_gateway_and_api_replay(api_search, refusal):
+    from userintent.chat_criteria import read_criteria
+
+    client, calls, intents = api_search
+    original = "Notebook Lenovo com 16 GB de RAM até R$ 4.000"
+    assert not any(c.key == "brand:*" for c in read_criteria(refusal))
+    state = ChatState("api")
+    send(original, state, client=client)
+    before = calls.copy()
+    assert "manter a marca" in send(refusal, state, client=client).text
+    assert state.facts["brand:lenovo"].criterion.kind == "requirement" and "brand:*" not in state.facts
+    assert calls == before
+    response = client.post("/v1/chat", headers={"X-API-Key": API["BUSCAAI_UI_API_KEY"]}, json={
+        "message": refusal, "criteria_version": "v1", "conversation_history": [{"role": "user", "content": original}],
+    })
+    assert response.status_code == 200
+    assert [name.casefold() for name in intents[-1].brands] == ["lenovo"]
+    assert intents[-1].price.max_price == 4000 and "16GB RAM" in intents[-1].required_features
+
+
+def test_conflicting_brand_and_waiver_ask_before_search(api_search):
+    from userintent.chat_criteria import collect_chat_criteria
+
+    client, calls, _ = api_search
+    state = ChatState("api")
+    message = "Notebook Dell, sem preferência de marca"
+    assert send(message, state, client=client).kind == "clarification"
+    assert not calls and not state.facts
+    changes, _ = collect_chat_criteria(message, None)
+    assert "ambiguous" in changes and "brand:*" not in changes and "brand:dell" not in changes
+
+
+@pytest.mark.parametrize("refusal", ["Não", "Outra marca não", "Não abro mão da Acer"])
+def test_brand_refusal_keeps_available_price_evidence(refusal):
+    state = ChatState("demo")
+    env = {"BUSCAAI_UI_MODE": "demo"}
+    assert "outras marcas" in send("Notebook Acer com 16 GB até R$ 4000", state, env=env).text
+    state.completed = replace(state.completed, nearest_brl=Decimal("4250"))
+    before = state.history, state.generation, state.facts.copy()
+    for message in (refusal, "Mostre alternativas", "O que dá pra mudar?"):
+        reply = send(message, state, env=env)
+        assert "4.250,00 com frete" in reply.text and "outras marcas" not in reply.text
+        assert (state.history, state.generation, state.facts) == before
