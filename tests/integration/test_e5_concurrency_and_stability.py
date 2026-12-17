@@ -29,6 +29,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from _e5 import load_cached, release
 from fastapi.testclient import TestClient
 
 from buscai.api import APIKeyAuthenticator, InMemoryRateLimiter, create_app
@@ -445,6 +446,7 @@ def real_provider(metrics_bag: dict[str, Any]) -> Iterator[SentenceTransformerEm
         RECOMMENDED_MODEL_NAME,
         device="cpu",
         local_files_only=True,
+        model_loader=load_cached,
     )
     provider.ensure_loaded()
     wall_s = time.perf_counter() - wall_t0
@@ -465,8 +467,7 @@ def real_provider(metrics_bag: dict[str, Any]) -> Iterator[SentenceTransformerEm
         "dimension": provider.info().dimension,
     }
     yield provider
-    provider.unload()
-    gc.collect()
+    release(provider)
 
 
 @pytest.fixture(scope="module")
@@ -479,17 +480,18 @@ def test_phase2_concurrent_ensure_loaded_single_load(
     metrics_bag: dict[str, Any],
 ) -> None:
     """Garante carregamento único thread-safe de `ensure_loaded()` com modelo real."""
+    real_provider.ensure_loaded()
     assert real_provider.is_loaded() is True
+    release(real_provider)
     load_count = 0
     count_lock = threading.Lock()
 
     def _counting_real_loader(model_name: str, device: str) -> Any:
         nonlocal load_count
-        from sentence_transformers import SentenceTransformer
 
         with count_lock:
             load_count += 1
-        return SentenceTransformer(model_name, device=device, local_files_only=True)
+        return load_cached(model_name, device)
 
     isolated = SentenceTransformerEmbeddingProvider(
         RECOMMENDED_MODEL_NAME,
@@ -538,8 +540,7 @@ def test_phase2_concurrent_ensure_loaded_single_load(
             **_cpu_metrics(cpu_s, wall_s),
         }
     finally:
-        isolated.unload()
-        gc.collect()
+        release(isolated)
 
 
 def test_phase2_concurrent_embed_query_and_documents_integrity(
@@ -740,6 +741,7 @@ def test_phase2_load_failure_concurrency_and_recovery(
     metrics_bag: dict[str, Any],
 ) -> None:
     """Verifica comportamento seguro sob falha concorrente de carregamento e recuperação posterior."""
+    release(real_provider)
     failing_provider = SentenceTransformerEmbeddingProvider(
         "intfloat/modelo-inexistente-buscai-116",
         device="cpu",
@@ -764,14 +766,14 @@ def test_phase2_load_failure_concurrency_and_recovery(
 
     # Recuperação após falha transitória na primeira tentativa.
     attempts = 0
-    real_loaded_model = real_provider.ensure_loaded()
+    real_loaded_model = None
 
     def _flaky_loader(model_name: str, device: str) -> Any:
-        del model_name, device
-        nonlocal attempts
+        nonlocal attempts, real_loaded_model
         attempts += 1
         if attempts == 1:
             raise RuntimeError("transient simulated failure")
+        real_loaded_model = load_cached(model_name, device)
         return real_loaded_model
 
     flaky_provider = SentenceTransformerEmbeddingProvider(
@@ -792,7 +794,8 @@ def test_phase2_load_failure_concurrency_and_recovery(
         assert vec.shape == (1, 384)
         assert np.all(np.isfinite(vec))
     finally:
-        flaky_provider.unload()
+        recovered = real_loaded_model = None
+        release(flaky_provider)
 
     metrics_bag["phase2_load_failure_and_recovery"] = {
         "concurrent_failure_threads": threads,
@@ -1008,11 +1011,16 @@ def test_phase3_rate_limiter_under_concurrency(
 
 
 def test_phase4_performance_benchmarks_and_cold_start(
+    real_provider: SentenceTransformerEmbeddingProvider,
     real_service: EmbeddingService,
     metrics_bag: dict[str, Any],
 ) -> None:
     """Mede cold start em subprocesso limpo (cache local) e benchmarks de inferência individual/lote."""
+    release(real_provider)
     probe_code = (
+        "import sys, runpy\n"
+        "helper = runpy.run_path('tests/integration/_e5.py')\n"
+        "helper['bootstrap'](sys.argv[1])\n"
         "import json, os, sys, time\n"
         "def rss():\n"
         "    if os.name == 'nt':\n"
@@ -1038,19 +1046,21 @@ def test_phase4_performance_benchmarks_and_cold_start(
         "from buscai.semantic import SentenceTransformerEmbeddingProvider, RECOMMENDED_MODEL_NAME\n"
         "t1 = time.perf_counter()\n"
         "rss_before = rss()\n"
-        "prov = SentenceTransformerEmbeddingProvider(RECOMMENDED_MODEL_NAME, device='cpu', local_files_only=True)\n"
+        "prov = SentenceTransformerEmbeddingProvider(RECOMMENDED_MODEL_NAME, device='cpu', local_files_only=True, "
+        "model_loader=helper['load_cached'])\n"
         "prov.ensure_loaded()\n"
         "t2 = time.perf_counter()\n"
         "rss_after = rss()\n"
         "vec = prov.embed_queries(['notebook Lenovo 16GB RAM'])\n"
         "t3 = time.perf_counter()\n"
+        "helper['release'](prov)\n"
         "print(json.dumps({'import_ms': round((t1-t0)*1000, 2), 'cache_load_ms': round((t2-t1)*1000, 2), "
         "'first_inference_ms': round((t3-t2)*1000, 2), 'total_cold_start_ms': round((t3-t0)*1000, 2), "
         "'rss_before_load_mb': rss_before, 'rss_after_load_mb': rss_after, "
         "'rss_delta_mb': round(rss_after - rss_before, 2), 'dim': int(vec.shape[1])}))\n"
     )
     proc = subprocess.run(
-        [sys.executable, "-c", probe_code],
+        [sys.executable, "-I", "-B", "-S", "-c", probe_code, str(Path(np.__file__).resolve().parents[1])],
         cwd=str(ROOT),
         capture_output=True,
         text=True,
