@@ -189,9 +189,20 @@ li[role="option"][aria-selected="true"],
 .st-key-acoes_secundarias .stButton > button * {
   color: var(--navy) !important;
 }
-.st-key-atalhos_busca .stButton > button:hover,
-.st-key-acoes_secundarias .stButton > button:hover {
+.st-key-atalhos_busca .stButton > button:hover:not(:disabled),
+.st-key-acoes_secundarias .stButton > button:hover:not(:disabled) {
   background: #E2E5FF !important;
+}
+.st-key-atalhos_busca .stButton > button:disabled,
+.st-key-acoes_secundarias .stButton > button:disabled {
+  background: #D8D7CE !important;
+  border-color: #D8D7CE #7A7A70 #7A7A70 #D8D7CE !important;
+  cursor: not-allowed !important;
+  opacity: 0.72 !important;
+}
+.st-key-atalhos_busca .stButton > button:disabled *,
+.st-key-acoes_secundarias .stButton > button:disabled * {
+  color: #76766B !important;
 }
 
 /* ---------- Cabeçalho e Rodapé fiéis à identidade visual ---------- */

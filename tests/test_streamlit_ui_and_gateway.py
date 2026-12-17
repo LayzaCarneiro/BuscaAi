@@ -466,6 +466,79 @@ def test_streamlit_apptest_home_direct_search_and_how_it_works(monkeypatch: pyte
     assert "Clean Code" in results_rendered
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("streamlit") is None,
+    reason="Extra opcional [ui] (streamlit) não instalado.",
+)
+def test_streamlit_quick_suggestions_disabled_while_processing_and_cleared_after_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    from buscai.app.service import agent_gateway
+
+    monkeypatch.setenv("BUSCAAI_UI_MODE", "demo")
+
+    # 1. Na tela de busca vazia, os 4 botões de sugestões rápidas ficam habilitados
+    at = AppTest.from_file(str(APP_FILE), default_timeout=15)
+    at.query_params["page"] = "busca"
+    at.run()
+    assert not at.exception
+
+    quick_keys = {f"quick_{i}" for i in range(4)}
+    quick_btns_idle = [btn for btn in at.button if btn.key in quick_keys]
+    assert len(quick_btns_idle) == 4
+    assert all(btn.disabled is False for btn in quick_btns_idle)
+
+    # 2. Enquanto uma mensagem enviada está em processamento, os botões de sugestões rápidas
+    #    devem ser atualizados com disabled=True antes de process_pending() bloquear,
+    #    impedindo cliques repetidos que interrompem e reiniciam o processamento.
+    def _pause_in_flight(*_args: object, **_kwargs: object) -> object:
+        st.stop()
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(agent_gateway, "ask_agent", _pause_in_flight)
+
+    at_busy = AppTest.from_file(str(APP_FILE), default_timeout=15)
+    at_busy.query_params["page"] = "busca"
+    at_busy.run()
+    assert not at_busy.exception
+
+    msg_inputs = [ti for ti in at_busy.text_input if ti.label == "Mensagem"]
+    msg_inputs[0].set_value("notebook")
+    send_btns = [btn for btn in at_busy.button if btn.label == "Enviar"]
+    send_btns[0].click()
+    at_busy.run()
+    assert not at_busy.exception
+    assert at_busy.session_state["awaiting_agent"] is True
+
+    quick_btns_busy = [btn for btn in at_busy.button if btn.key in quick_keys]
+    assert len(quick_btns_busy) == 4
+    assert all(btn.disabled is True for btn in quick_btns_busy)
+    send_btns_busy = [btn for btn in at_busy.button if btn.label == "Enviar"]
+    assert len(send_btns_busy) == 1 and send_btns_busy[0].disabled is True
+
+    # 3. Após o agente responder com esclarecimento na tela de busca, os atalhos são removidos
+    monkeypatch.undo()
+    monkeypatch.setenv("BUSCAAI_UI_MODE", "demo")
+
+    at_clar = AppTest.from_file(str(APP_FILE), default_timeout=15)
+    at_clar.query_params["page"] = "busca"
+    at_clar.run()
+    assert not at_clar.exception
+
+    msg_inputs_clar = [ti for ti in at_clar.text_input if ti.label == "Mensagem"]
+    msg_inputs_clar[0].set_value("notebook")
+    send_btns_clar = [btn for btn in at_clar.button if btn.label == "Enviar"]
+    send_btns_clar[0].click()
+    at_clar.run()
+    assert not at_clar.exception
+    assert at_clar.session_state["page"] == "busca"
+    assert at_clar.session_state["awaiting_agent"] is False
+    assert len(at_clar.session_state["messages"]) == 2
+    assert [btn for btn in at_clar.button if btn.key in quick_keys] == []
+
+
 def test_non_specialist_proposal_scenarios_specialist_translation_and_decision_guide() -> None:
     from buscai.catalog_registry import load_default_registry
     from buscai.pricing import CurrencyConverter, FixedEnvExchangeRateProvider

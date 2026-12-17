@@ -360,20 +360,41 @@ def render_assistant(
                 )
                 sent = col_btn.form_submit_button("Enviar", use_container_width=True, disabled=busy)
 
-        if not ss.messages and not busy and not compact:
-            md('<div class="shortcut-label">Sugestões rápidas (1 clique):</div>')
-            with st.container(key="atalhos_busca"):
-                q_cols = st.columns(len(QUICK_EXAMPLES), gap="small")
-                for idx, (label, sample_query) in enumerate(QUICK_EXAMPLES):
-                    if q_cols[idx].button(label, key=f"quick_{idx}", use_container_width=True):
-                        queue_user_message(sample_query, profile_code=chosen_profile)
-                        st.rerun()
+        if sent and text.strip():
+            queue_user_message(text.strip(), profile_code=chosen_profile)
+            st.rerun()
 
-        if compact and not busy:
+        shortcuts_slot = st.empty()
+        show_shortcuts = not compact and (not ss.messages or (busy and len(ss.messages) == 1))
+        if show_shortcuts:
+            with shortcuts_slot.container():
+                md('<div class="shortcut-label">Sugestões rápidas (1 clique):</div>')
+                with st.container(key="atalhos_busca"):
+                    q_cols = st.columns(len(QUICK_EXAMPLES), gap="small")
+                    for idx, (label, sample_query) in enumerate(QUICK_EXAMPLES):
+                        if q_cols[idx].button(
+                            label,
+                            key=f"quick_{idx}",
+                            use_container_width=True,
+                            disabled=busy,
+                        ):
+                            if not busy:
+                                queue_user_message(sample_query, profile_code=chosen_profile)
+                                st.rerun()
+        else:
+            shortcuts_slot.empty()
+
+        if compact:
             with st.container(key="acoes_secundarias"):
-                if st.button("« Nova busca limpa", key="nova_busca", use_container_width=True):
-                    reset_conversation()
-                    st.rerun()
+                if st.button(
+                    "« Nova busca limpa",
+                    key="nova_busca",
+                    use_container_width=True,
+                    disabled=busy,
+                ):
+                    if not busy:
+                        reset_conversation()
+                        st.rerun()
 
         if compact and search_resp is not None:
             md(
@@ -384,9 +405,6 @@ def render_assistant(
                 )
             )
 
-    if sent and text.strip():
-        queue_user_message(text.strip(), profile_code=chosen_profile)
-        st.rerun()
     return chat_slot
 
 
