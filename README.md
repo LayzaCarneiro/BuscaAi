@@ -102,14 +102,25 @@ Inspirado na estética clássica dos portais **Web 1.0 dos anos 2000**, o produt
 
 ---
 
+### Como refinar uma busca no chat
+
+Experimente pedir “Notebook Acer com 16 GB de RAM até R$ 4.000”. Se nenhum anúncio atender ao pedido, pergunte “O que está faltando?”. Quando há dados suficientes, o assistente distingue requisitos incompatíveis de especificações que o anúncio não confirma.
+
+- “E se eu aumentar para R$ 4.500?” permite avaliar a hipótese com os dados disponíveis, mantendo o teto original.
+- “Pode ser sem marca definida” libera a marca, preservando a memória e o orçamento. A Acer continua elegível. Para excluí-la, diga “Não quero Acer”.
+- “Refaça a busca” aplica as alterações. Se o assistente tiver acabado de propor uma ação específica, você também pode responder “Sim”.
+- Com opções na tela, “Compare os dois primeiros” usa a ordem visível. A comparação não exige outra busca no catálogo.
+
+O portal mantém os critérios na sessão e envia o contexto ao backend. Use **Nova busca limpa** para começar de novo. O modo de demonstração usa dados de exemplo e pode produzir resultados diferentes do catálogo real.
+
 ## Arquitetura da Aplicação
 
-O BuscaAI separa claramente a experiência conversacional, o motor determinístico de decisão e a camada de integração externa, garantindo que o modelo de linguagem **interprete e explique** sem jamais inventar preços, notas ou especificações técnicas.
+O BuscaAI usa o modelo de linguagem para interpretar pedidos. A validação de requisitos, o cálculo de custos e a classificação das ofertas usam as evidências disponíveis em cada anúncio.
 
 1. **Interface & Gateway Conversacional (`src/buscai/app/` & `src/buscai/advisor/`):** apresenta o workspace *Split-View* em Streamlit e gerencia o agente com *Function Calling* (`buscar_catalogo`, `comparar_produtos`, `consultar_ficha_produto`) e o módulo RAG por produto.
 2. **Entendimento de Intenção (`src/userintent/`):** extrai categoria, teto de orçamento, marcas exigidas/excluídas, condição e perfil de uso a partir de conversas multi-turno em português.
 3. **Busca, Semântica & Validação (`src/buscai/search/`, `semantic/`, `validation/`):** consulta anúncios reais, calcula embeddings `multilingual-e5-small` em memória para agrupar ofertas duplicadas e valida cada candidato contra restrições rígidas.
-4. **Reranking Multicritério & API B2B (`src/buscai/ranking/` & `src/buscai/api/`):** pontua produtos e ofertas combinando adequação ao pedido, custo total com frete, estado do item e aprovação do vendedor, expondo também endpoints REST autenticados (`/v1/search`, `/v1/chat`, `/v1/health`).
+4. **Ranking multicritério e API B2B** — `src/buscai/ranking/` combina adequação ao pedido, custo estimado, condição do item e reputação do vendedor. Em `src/buscai/api/`, `/v1/search` e `/v1/chat` exigem `X-API-Key`. A rota pública `/v1/health` informa a prontidão do serviço.
 
 > Para o diagrama completo do pipeline, tabelas de variáveis de ambiente, endpoints B2B e execução em Docker, consulte [`docs/ARQUITETURA_TECNICA.md`](docs/ARQUITETURA_TECNICA.md).
 
@@ -158,21 +169,23 @@ pip install -e ".[dev,semantic,ui]"
 
 ### 2. Executar o Portal Web (Modo Demo imediato)
 
-Você pode abrir e testar toda a experiência visual imediatamente — sem precisar configurar chaves externas:
+Defina explicitamente o modo de demonstração para usar o catálogo de exemplo mesmo se já houver credenciais no ambiente. No PowerShell, use `$env:BUSCAAI_UI_MODE = "demo"` antes de iniciar o Streamlit.
 
 ```bash
-streamlit run src/buscai/app/app.py
+BUSCAAI_UI_MODE=demo streamlit run src/buscai/app/app.py
 ```
 
 ### 3. Conectar ao Catálogo Real (Opcional)
 
-Para buscar ofertas ao vivo na **eBay Browse API** com **Google Gemini**, copie o arquivo de exemplo e preencha suas credenciais locais:
+Para o modo direto, copie o arquivo de exemplo apenas se ainda não existir um `.env`. Preencha `GEMINI_API_KEY`, `EBAY_CLIENT_ID` e `EBAY_CLIENT_SECRET` localmente. Remova a variável de demonstração do terminal ou escolha o modo desejado nele, pois variáveis do processo têm precedência.
 
 ```bash
-cp .env.example .env
-# Preencha GEMINI_API_KEY, EBAY_CLIENT_ID e EBAY_CLIENT_SECRET no arquivo .env
-streamlit run src/buscai/app/app.py
+test -f .env || cp .env.example .env
+# Depois de configurar as credenciais
+BUSCAAI_UI_MODE=direct streamlit run src/buscai/app/app.py
 ```
+
+Para usar a API HTTP, configure no servidor do portal `BUSCAAI_UI_MODE=api`, `BUSCAAI_API_URL` e `BUSCAAI_UI_API_KEY`. Atualize primeiro o backend para reconhecer o histórico com `criteria_version="v1"`. Os modos reais podem consumir cota dos provedores.
 
 ---
 

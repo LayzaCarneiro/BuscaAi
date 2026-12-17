@@ -228,8 +228,6 @@ class BcbPtaxExchangeRateProvider:
             "@dataInicial": f"'{start_day.strftime('%m-%d-%Y')}'",
             "@dataFinalCotacao": f"'{end_day.strftime('%m-%d-%Y')}'",
             "$format": "json",
-            "$orderby": "dataHoraCotacao desc",
-            "$top": "5",
         }
         response = self._client.get(self._endpoint_url, params=params, timeout=self._timeout_seconds)
         response.raise_for_status()
@@ -245,7 +243,7 @@ class BcbPtaxExchangeRateProvider:
         if not valid_entries:
             raise ValueError("Itens de cotação PTAX em formato inesperado.")
 
-        # Ordena por dataHoraCotacao desc como garantia extra mesmo que algum proxy ignore $orderby.
+        # Ordena o intervalo localmente, sem depender de $orderby ou cortar a cotação mais recente.
         valid_entries.sort(key=lambda item: str(item.get("dataHoraCotacao") or ""), reverse=True)
         latest = valid_entries[0]
 

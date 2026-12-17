@@ -44,6 +44,12 @@ curl -sS -w "\nHTTP %{http_code}\n" http://127.0.0.1:8000/v1/health
 
 ---
 
+### Atualização do chat
+
+1. Atualize primeiro a API em todas as réplicas. Confira a prontidão e, em seguida, atualize o portal. Em uma reversão, restaure o portal antes de reverter a API.
+2. Se um turno com histórico retornar HTTP 422, confira a versão do servidor e o campo opcional `criteria_version`. A versão aceita é `"v1"`. Evite repetir a consulta removendo os critérios, pois isso pode perder restrições de compra.
+3. Se o chat mostrar apenas um diagnóstico genérico, verifique se o proxy encaminha `X-BuscaAI-Advice` na requisição e na resposta. O diagnóstico agregado é opcional e depende de avaliações disponíveis em `all_rejected`. Não grave históricos, anúncios ou chaves em logs de diagnóstico.
+
 ## 3. Rotação de `BUSCAAI_API_KEYS`
 
 Como a autenticação aceita múltiplas chaves separadas por vírgula em `BUSCAAI_API_KEYS`:
@@ -59,13 +65,13 @@ Como a autenticação aceita múltiplas chaves separadas por vírgula em `BUSCAA
 
 ## 4. Atualização da Taxa `USD/BRL`
 
-O BUSCAAI usa taxa configurável por ambiente (`USD_BRL_RATE`), sempre sinalizada como estimativa na API (`is_estimate=true`).
+Com `BUSCAAI_PTAX_ENABLED=true`, a API consulta a PTAX sob demanda e mantém a cotação em memória por 24 horas por padrão. Em caso de falha, pode reutilizar a última cotação ou recorrer a `USD_BRL_RATE`. Com a PTAX desativada, usa a taxa configurada. A conversão é uma estimativa.
 
 1. Atualize no gestor de configuração/ambiente:
    - `USD_BRL_RATE=<nova_taxa_decimal>` (ex.: `5.65`, sempre `> 0`)
    - `USD_BRL_RATE_UPDATED_AT=<YYYY-MM-DD>`
    - `USD_BRL_RATE_SOURCE=env_fixed_rate` (ou identificador da fonte autorizada)
-2. Reinicie as réplicas em rolling update e valide em uma busca ou no campo `exchange_rate` do `GET /v1/health` / `exchange_rate_info` de `POST /v1/search`.
+2. Reinicie as réplicas gradualmente. Em `GET /v1/health`, o componente `exchange_rate` informa a fonte disponível sem atualizar a cotação. Confira a fonte aplicada em `exchange_rate_info` de uma busca autorizada.
 3. **Nunca** configure `USD_BRL_RATE <= 0` ou valores não numéricos (`NaN`/`Inf`), pois `load_settings()` falhará no boot por validação estrita.
 
 ---

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from decimal import Decimal
 
@@ -114,6 +115,8 @@ class _ContextualSyntheticExtractor:
             price = PriceConstraint(max_price=2000.0, max_inclusive=True, is_hard_constraint=False, currency="BRL")
         elif "até r$ 4.000" in combined or "4.000" in combined or "4000" in combined:
             price = PriceConstraint(max_price=4000.0, max_inclusive=True, is_hard_constraint=True, currency="BRL")
+        elif "até r$ 1.000" in combined:
+            price = PriceConstraint(max_price=1000.0, max_inclusive=True, is_hard_constraint=True, currency="BRL")
         elif "até r$ 500" in combined or "500 reais" in combined:
             price = PriceConstraint(max_price=500.0, max_inclusive=True, is_hard_constraint=True, currency="BRL")
 
@@ -528,6 +531,27 @@ def test_multiturn_scenario_7_hard_constraint_not_relaxed_causes_all_rejected() 
     assert b2["search_results"]["rejected_count"] >= 1
     assert "requisitos obrigatórios" in b2["assistant_message"]
     assert "não são relaxados automaticamente" in b2["assistant_message"]
+
+
+def test_chat_rejection_advice_is_optional_and_aggregate_only() -> None:
+    app, _, _ = _build_multiturn_app()
+    header = "X-BuscaAI-Advice"
+    payload = {"message": "Notebook Lenovo com 16 GB até R$ 1.000"}
+    with TestClient(app, headers={"X-API-Key": _API_KEY}) as client:
+        ordinary = client.post("/v1/chat", json=payload)
+        unknown = client.post("/v1/chat", headers={header: "v2"}, json=payload)
+        opted_in = client.post("/v1/chat", headers={header: "v1"}, json=payload)
+        success = client.post("/v1/chat", headers={header: "v1"}, json={"message": "Notebook até R$ 4.000"})
+
+    assert ordinary.status_code == unknown.status_code == opted_in.status_code == success.status_code == 200
+    assert success.json()["status"] == "ok"
+    assert all(header not in response.headers for response in (ordinary, unknown, success))
+    assert ordinary.json()["status"] == opted_in.json()["status"] == "all_rejected"
+    assert ordinary.json().keys() == opted_in.json().keys()
+    evidence = json.loads(opted_in.headers[header])
+    assert set(evidence) == {"evaluated", "unknown", "brand_only", "over_limit", "nearest_brl", "item_floor_brl"}
+    assert evidence["evaluated"] == opted_in.json()["search_results"]["rejected_count"]
+    assert evidence["over_limit"] > 0
 
 
 def test_multiturn_scenario_8_explicit_profile_switch_and_feature_removal() -> None:

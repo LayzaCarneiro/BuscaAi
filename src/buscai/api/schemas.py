@@ -207,6 +207,9 @@ class ChatRequest(BaseModel):
         ...,
         description="Mensagem atual do usuário em linguagem natural (obrigatória).",
     )
+    criteria_version: Literal["v1"] | None = Field(
+        default=None, description="Reconcilia critérios explícitos do chat antes de planejar a busca.",
+    )
     conversation_history: list[ChatHistoryMessage] = Field(
         default_factory=list,
         description="Histórico conversacional anterior enviado pelo cliente (apenas turnos user/assistant).",

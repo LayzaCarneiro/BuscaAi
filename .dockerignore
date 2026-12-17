@@ -1,44 +1,13 @@
-# Controle de versão, ambientes privados e caches locais
-.git
-.gitignore
-.env
-.env.*
-!.env.example
-!.env.production.example
-.venv
-venv
-env
-__pycache__
-*.py[cod]
-*.pyo
-*.egg-info
-.pytest_cache
-.mypy_cache
-.ruff_cache
-.coverage
-.coverage.*
-htmlcov
-.tmp_*
-*.log
+# Inclua apenas os arquivos usados para construir a API.
+**
+!requirements.lock
+!pyproject.toml
+!README.md
+!scripts/preload_embedding_model.py
+!src/buscai/**/*.py
+!src/userintent/**/*.py
+!src/buscai/catalog_profiles.json
 
-# Pesos e caches locais de ML (o E5 é pré-carregado durante o build da imagem)
-*.safetensors
-*.pt
-*.pth
-*.onnx
-*.ckpt
-*.gguf
-.huggingface
-
-# Arquivos fora do runtime de produção
-docs/
-tests/
-postman/
-data/predictions_*.jsonl
+# O portal Streamlit é distribuído separadamente.
 src/buscai/app
-.streamlit
-.vscode
-.idea
-.agents
-.agent
-graphify-out
+src/buscai/app/**

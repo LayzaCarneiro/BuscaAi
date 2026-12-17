@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from typing import TypedDict
+
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-from buscai.api.chat import build_chat_response, sanitize_conversation_history, validate_chat_limits
+from buscai.api.chat import (
+    ADVICE_HEADER, build_chat_response, rejection_advice, sanitize_conversation_history, validate_chat_limits,
+)
 from buscai.api.dependencies import AppContainer, get_container, require_authenticated_client
 from buscai.api.errors import APIError, get_request_id_from_request, map_orchestration_error
 from buscai.api.schemas import (
@@ -21,6 +25,10 @@ from buscai.api.schemas import (
 from buscai.orchestration import ExecutionStatus, ensure_tracing_disabled
 
 router = APIRouter(prefix="/v1")
+
+
+class _ChatOptions(TypedDict, total=False):
+    reconcile_chat_criteria: bool
 
 
 @router.get(
@@ -168,6 +176,9 @@ async def chat_products(
             response.headers[str(header_name)] = str(header_value)
 
     sanitized_history = sanitize_conversation_history(payload.conversation_history, payload.message)
+    options: _ChatOptions = {}
+    if payload.criteria_version == "v1":
+        options["reconcile_chat_criteria"] = True
     retrieval_limit = max(30, effective_limit)
     result = await run_in_threadpool(
         container.orchestrator.run,
@@ -177,6 +188,7 @@ async def chat_products(
         limit=retrieval_limit,
         request_id=request_id,
         conversation_history=sanitized_history,
+        **options,
     )
 
     if result.status == ExecutionStatus.ERROR:
@@ -189,10 +201,14 @@ async def chat_products(
             message="Não foi possível construir um plano de busca válido para a mensagem informada.",
         )
 
-    return build_chat_response(
+    chat = build_chat_response(
         result,
         request_id=request_id,
         limit=effective_limit,
         explicit_budget_brl=payload.budget_brl,
         converter=container.currency_converter,
     )
+    if chat.status == "all_rejected" and request.headers.get(ADVICE_HEADER) == "v1":
+        if advice := rejection_advice(result):
+            response.headers[ADVICE_HEADER] = advice.model_dump_json()
+    return chat

@@ -69,8 +69,13 @@ def test_dockerfile_and_dockerignore_security_and_runtime_controls() -> None:
     assert "BUSCAAI_API_KEYS" not in dockerfile
 
     dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
-    for ignored in (".env", ".venv", ".tmp_*", "*.safetensors", "*.pt", "*.onnx", "src/buscai/app", "tests/"):
-        assert ignored in dockerignore
+    rules = [line.strip() for line in dockerignore.splitlines() if line.strip() and not line.startswith("#")]
+    assert rules[0] == "**"
+    assert {rule for rule in rules if rule.startswith("!")} == {
+        "!requirements.lock", "!pyproject.toml", "!README.md", "!scripts/preload_embedding_model.py",
+        "!src/buscai/**/*.py", "!src/userintent/**/*.py", "!src/buscai/catalog_profiles.json",
+    }
+    assert rules.index("src/buscai/app/**") > rules.index("!src/buscai/**/*.py")
 
     gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
     for pattern in (".env", "!.env.production.example", ".tmp_*", "*.safetensors", "*.pt", "*.onnx"):

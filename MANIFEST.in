@@ -1,0 +1,8 @@
+# Arquivos usados pelos testes e pelo build a partir da distribuição fonte.
+include requirements.txt requirements.lock Dockerfile .dockerignore .gitignore
+include .env.example .env.production.example .streamlit/config.toml
+include src/buscai/app/requirements.txt src/buscai/app/secrets.toml.example
+include data/intent_eval_50.jsonl data/eval_ranking_synthetic.jsonl
+include data/eval_semantic_synthetic.jsonl data/eval_semantic_v2_calibration.jsonl data/eval_semantic_v2_evaluation.jsonl
+include scripts/*.py
+include tests/integration/_e5.py tests/integration/_pilot_budget.py tests/integration/test_*.py

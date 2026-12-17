@@ -106,10 +106,25 @@ _REQUIREMENT = re.compile(
     r"exigencia(?: de)?|(?:somente|so|apenas)(?: quero)?)$"
 )
 _REQUIRED_SUFFIX = re.compile(r"(?:e )?(?:obrigatori[oa]s?|indispensavel)\b")
+_GENERAL_BRAND_RELEASE = (
+    r"sem marca definida|sem marca(?=$|[.,!?])|(?:troque|mude) (?:so |apenas )?a marca|"
+    r"(?:qualquer )?outra marca|(?:libere|dispenso|tanto faz) a marca|(?<!nao )abro mao da marca"
+)
 _BRAND_WAIVER = re.compile(
     r"\b(?:(?:nao tenho|sem) (?:nenhuma )?preferencia (?:nenhuma |alguma |especifica )?"
-    r"(?:de|por|pela|quanto a|em relacao a|sobre) (?:a |uma |nenhuma )?marca|qualquer marca)\b"
+    r"(?:de|por|pela|quanto a|em relacao a|sobre) (?:a |uma |nenhuma )?marca|qualquer marca|" + _GENERAL_BRAND_RELEASE + r")\b"
 )
+_BRAND_REFUSAL = re.compile(
+    r"(?:nao,? )?(?:(?:outra|qualquer) marca,? nao|"
+    r"nao (?:(?:quero|aceito|pode ser)(?: de)? (?:outra|qualquer) marca|"
+    r"(?:troque|mude|libere|quero mudar|quero trocar) a marca|abro mao da marca))"
+)
+
+
+def refuses_brand_change(message: str) -> bool:
+    return bool(_BRAND_REFUSAL.fullmatch(normalize(message).strip(" .!?")))
+
+
 _JOINT_WAIVER = _BRAND_WAIVER.pattern + r" (?:e )?nem (?:(?:de|por|do|pelo) )?"
 _BUDGET_WAIVER = re.compile(
     r"\b(?:(?P<full_budget>sem orcamento|" + _JOINT_WAIVER + r"orcamento|"
@@ -188,7 +203,7 @@ def _unresolved_before_price(prefix: str) -> bool:
     )
 
 
-def _targets(text: str) -> list[Criterion]:
+def _targets(text: str, *, notebook: bool) -> list[Criterion]:
     # Scan the original clause. Keep price/waiver spans as grammatical boundaries
     # so a verb cannot jump over a price and bind to the next feature.
     boundaries = list(_BOUNDARY.finditer(text))
@@ -233,8 +248,8 @@ def _targets(text: str) -> list[Criterion]:
         after = text[match.end():].lstrip()
         brand = bool(_BRAND.fullmatch(target))
         if not brand and (ram := re.fullmatch(r"(\d+)\s*gb(?:\s*(?:de\s+)?ram)?", target)):
-            typical_notebook_ram = ram[1] in {"4", "8", "12", "16", "24", "32", "48", "64", "96", "128"} and bool(
-                re.search(r"\b(?:notebooks?|laptops?|ram)\b", text)
+            typical_notebook_ram = ram[1] in {"4", "8", "12", "16", "24", "32", "48", "64", "96", "128"} and (
+                notebook or bool(re.search(r"\b(?:notebooks?|laptops?|ram)\b", text))
             )
             if not target.endswith("ram") and (
                 re.search(r"\b(?:ssd|armazenamento)$", before)
@@ -268,6 +283,9 @@ def _targets(text: str) -> list[Criterion]:
             # connector. A verbal operator may still govern the whole list.
             if previous_target_end and can_start_feature and (
                 _NEW_FEATURE.fullmatch(between)
+                or (target.endswith("GB RAM") and re.fullmatch(
+                    r"e (?:pelo menos|no minimo)", context(previous_target_end, match.start())
+                ))
                 or ((required_suffix or optional_suffix) and re.fullmatch(r"e(?: tela| painel)?", between))
             ):
                 scope_start = previous_target_end
@@ -291,6 +309,7 @@ def _targets(text: str) -> list[Criterion]:
         negated = _has_open_negation(head, _TARGET_TRANSITION)
         if negated or _NEGATED_PREFERENCE.search(operator) or (required_suffix and (waiver or exclusion)):
             return [Criterion("unsupported", text.strip())]
+        product = re.sub(r"^(?:quero|preciso de|procuro) (?:comprar )?(?:um |uma )?", "", before)
         if waiver:
             kind = "waiver"
         elif exclusion:
@@ -302,6 +321,11 @@ def _targets(text: str) -> list[Criterion]:
             return [Criterion("unsupported", text.strip())]
         elif optional_suffix:
             kind = "preference"
+        elif (
+            brand and (_open_category_pattern().match(product) or _CATEGORY.match(product))
+            and not _BRAND.search(before) and not re.match(r"ou (?:a |da )?(?:" + _BRANDS + r")\b", after)
+        ):
+            kind = "requirement"
         elif explicit_requirement or implicit_requirement:
             kind = "requirement"
         else:
@@ -334,8 +358,15 @@ def _targets(text: str) -> list[Criterion]:
     return [Criterion("unsupported", text.strip())] if pending else result
 
 
-def read_criteria(message: str) -> tuple[Criterion, ...]:
-    text = normalize(message)
+POLITE_SEARCH = re.compile(
+    r"^se (?:voce )?(?:puder|pode|possivel),? (?:me )?(?:buscar|procurar|pesquisar|mostrar|encontrar)\b\s*"
+)
+
+
+def read_criteria(message: str, *, prior_category: str | None = None) -> tuple[Criterion, ...]:
+    if refuses_brand_change(message):
+        return ()
+    text = POLITE_SEARCH.sub("procuro ", normalize(message))
     text = re.sub(r"\bnao quero gastar mais de\b", "ate", text)
     changes: list[Criterion] = []
     categories = {tuple(_CATEGORIES)[int(match.lastgroup[1:])] for match in _CATEGORY.finditer(text) if match.lastgroup}
@@ -390,8 +421,12 @@ def read_criteria(message: str) -> tuple[Criterion, ...]:
             changes.append(Criterion("ceiling", budget[0], "preference" if budget[1] else "requirement"))
         elif amounts_brl:
             changes.append(Criterion("unsupported", "faixa de orçamento"))
-    if _BRAND_WAIVER.search(text):
-        changes.append(Criterion("brand:*", None, "waiver"))
+    waiver = _BRAND_WAIVER.search(text)
+    if waiver:
+        # A postposed negation belongs to the proposal, not a new waiver.
+        if re.match(r"\s*,?\s*nao\s*(?:$|[.,;!?])", text[waiver.end():]):
+            return (Criterion("unsupported", "mudança de marca"),)
+        text = re.sub(r"\b(?:" + _GENERAL_BRAND_RELEASE + r")\b", "qualquer marca", text)
     if profile := _PROFILE.search(text):
         value = _PROFILES[profile[1]]
         changes.append(Criterion("profile", value, "preference" if value else "waiver"))
@@ -402,8 +437,14 @@ def read_criteria(message: str) -> tuple[Criterion, ...]:
         value = condition[2].rstrip("s")[:-1] + "o"
         changes.append(Criterion("condition", None if waived else value, "waiver" if waived else "requirement"))
         text = text[:condition.start()] + text[condition.end():]
-    for clause in re.split(r"[;!?]|(?<!\d)[,.]|[,.](?!\d)|\be\s+(?=(?:nao|prefiro|exceto)\b)", text):
-        changes.extend(_targets(clause))
+    category = next((item.value for item in changes if item.key == "category"), prior_category)
+    text = re.sub(r"\bnao abro mao d(?:e|os?|as?) (?=(?:tela )?(?:" + _FEATURE + r")\b)", "exijo ", text)
+    for clause in re.split(r"[;!?]|(?<!\d)[,.]|[,.](?!\d)|\be\s+(?=(?:nao|prefiro|exceto|preciso de|mantenha)\b)", text):
+        changes.extend(_targets(clause, notebook=category == "notebook"))
+    if waiver and not any(item.key in {"unsupported", "ambiguous"} for item in changes):
+        if any(item.key.startswith("brand:") and item.kind in {"requirement", "preference"} for item in changes):
+            return (Criterion("ambiguous", "marca"),)
+        changes.append(Criterion("brand:*", None, "waiver"))
     return tuple(changes)
 
 
@@ -416,17 +457,17 @@ def brand_mentions(message: str) -> tuple[str, ...]:
     return tuple(re.findall(r"\b(?:" + _BRANDS + r")\b", normalize(message)))
 
 
-def apply_explicit_chat_criteria(
-    intent: UserIntent,
+def collect_chat_criteria(
     message: str,
     history: Sequence[Mapping[str, str]] | None,
-) -> UserIntent:
-    """Apply the supported explicit grammar before the planner and its existing budget merge."""
+) -> tuple[dict[str, Criterion], dict[str, Criterion]]:
+    """Replay user turns in order, returning active and retired criteria."""
     texts = [turn["content"] for turn in history or () if turn.get("role") == "user"]
     changes: dict[str, Criterion] = {}
     retired: dict[str, Criterion] = {}
     for text in (*texts, message):
-        items = read_criteria(text)
+        prior = changes.get("category")
+        items = read_criteria(text, prior_category=str(prior.value) if prior else None)
         category = next((item for item in items if item.key == "category"), None)
         if category and "category" in changes and changes["category"] != category:
             retired.update(changes)
@@ -437,7 +478,19 @@ def apply_explicit_chat_criteria(
                     key: prior for key, prior in changes.items()
                     if not key.startswith("brand:") or prior.kind == "exclusion"
                 }
+            elif item.key.startswith("brand:") and item.kind in {"requirement", "preference"}:
+                changes.pop("brand:*", None)
             changes[item.key] = item
+    return changes, retired
+
+
+def apply_explicit_chat_criteria(
+    intent: UserIntent,
+    message: str,
+    history: Sequence[Mapping[str, str]] | None,
+) -> UserIntent:
+    """Apply the supported explicit grammar before the planner and its existing budget merge."""
+    changes, retired = collect_chat_criteria(message, history)
     updates: dict[str, object] = {}
     category = changes.get("category")
     if category and intent.category != category.value:
@@ -448,6 +501,36 @@ def apply_explicit_chat_criteria(
     brand_changes = [item for key, item in changes.items() if key.startswith("brand:")]
     feature_changes = [item for key, item in changes.items() if key.startswith("feature:")]
     brand_waived = "brand:*" in changes
+    # A new choice ends the waiver, but must not revive an earlier brand
+    # inferred by the model. Keep explicit names outside the local vocabulary.
+    user_text = [turn["content"] for turn in history or () if turn.get("role") == "user"] + [message]
+    last_waiver = next((
+        i for i in reversed(range(len(user_text)))
+        if _BRAND_WAIVER.search(normalize(user_text[i]))
+        and any(item.key == "brand:*" for item in read_criteria(user_text[i]))
+    ), -1)
+    after_waiver = normalize(" ".join(user_text[last_waiver + 1:])) if last_waiver >= 0 else None
+    removed_brands = {
+        normalize(brand) for brand in intent.brands
+        if after_waiver is not None and not mentions_brand(after_waiver, normalize(brand))
+    }
+
+    def stale_brand(field: str, value: str) -> bool:
+        if field not in {"brands", "preferred_features"} or after_waiver is None:
+            return False
+        name = normalize(value)
+        if field == "preferred_features" and not _BRAND.fullmatch(name) and name not in removed_brands:
+            return False
+        return brand_waived or not mentions_brand(after_waiver, name)
+
+    # A generated English query may still hard-code a retired or optional brand.
+    # Let the planner translate the category and compose the active criteria.
+    if query := intent.search_query_en:
+        stale_query = after_waiver is not None and mentions_brand(query, None)
+        if brand_waived or removed_brands or stale_query or any(
+            item.kind != "requirement" and mentions_brand(query, str(item.value)) for item in brand_changes
+        ):
+            updates["search_query_en"] = None
     for field, criteria, kind in (
         ("brands", brand_changes, "requirement"),
         ("excluded_brands", brand_changes, "exclusion"),
@@ -466,9 +549,7 @@ def apply_explicit_chat_criteria(
         remaining = [
             value for value in getattr(intent, field)
             if _identity(value) not in names
-            and not (brand_waived and (field == "brands" or (
-                field == "preferred_features" and _BRAND.fullmatch(normalize(value))
-            )))
+            and not stale_brand(field, value)
         ]
         updates[field] = UserIntent.clean_list([
             *remaining, *(str(item.value) for item in criteria if item.kind == kind and item.value)

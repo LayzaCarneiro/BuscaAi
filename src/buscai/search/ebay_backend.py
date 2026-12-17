@@ -287,10 +287,9 @@ class EbayLiveBackend:
         refreshed_auth = False
 
         while True:
-            token = self._oauth.get_access_token(
-                force_refresh=refreshed_auth,
-                request_id=request_id,
-            )
+            # The 401 branch already invalidates the token. Later transient retries
+            # must reuse the replacement instead of requesting another one.
+            token = self._oauth.get_access_token(request_id=request_id)
             # Consome do orçamento por requisição somente na primeira tentativa; retries
             # ainda contabilizam na cota diária global sem violar a política de retry.
             self._quota_guard.consume(

@@ -49,8 +49,11 @@ def test_ptax_provider_fetches_latest_quote_caches_for_24h_and_refreshes_after_t
         nonlocal calls
         idx = min(calls, len(quotes) - 1)
         calls += 1
-        assert "@dataInicial" in request.url.params
-        assert "@dataFinalCotacao" in request.url.params
+        assert dict(request.url.params) == {
+            "@dataInicial": "'11-24-2026'", "@dataFinalCotacao": "'12-04-2026'", "$format": "json",
+        }
+        assert request.url.query == b"%40dataInicial=%2711-24-2026%27&%40dataFinalCotacao=%2712-04-2026%27&%24format=json"
+        assert "dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao" in request.url.path
         return httpx.Response(200, json=quotes[idx])
 
     fallback = FixedEnvExchangeRateProvider(rate="5.50", updated_at="2026-11-29", source="env_fixed_rate")

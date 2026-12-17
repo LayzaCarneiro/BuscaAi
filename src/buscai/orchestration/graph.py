@@ -159,6 +159,7 @@ class SearchOrchestrator:
         limit: int = 30,
         request_id: str | None = None,
         conversation_history: Sequence[Mapping[str, str]] | None = None,
+        reconcile_chat_criteria: bool = False,
         call_budget: RequestCallBudget | None = None,
         on_step: StepProgressCallback | None = None,
     ) -> OrchestrationResult:
@@ -180,6 +181,8 @@ class SearchOrchestrator:
             "node_durations_ms": {},
             "llm_calls_used": 0,
         }
+        if reconcile_chat_criteria:
+            initial_state["reconcile_chat_criteria"] = True
         if call_budget is not None:
             initial_state["call_budget"] = call_budget
 

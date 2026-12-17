@@ -47,6 +47,9 @@ from buscai.advisor import (
 )
 from buscai.advisor.agent_tools import answer_lightest_product
 from buscai.api.chat import (
+    ADVICE_HEADER,
+    RejectionAdvice,
+    rejection_advice,
     SAFE_ASSISTANT_SUMMARIES,
     build_chat_response,
     sanitize_conversation_history,
@@ -102,7 +105,10 @@ from buscai.semantic.embeddings import (
 )
 from buscai.semantic.pipeline import SemanticSearchProcessor
 from buscai.validation.pipeline import ValidationPipeline
-from userintent.chat_criteria import apply_explicit_chat_criteria, mentions_brand, normalize, read_criteria
+from userintent.chat_criteria import (
+    POLITE_SEARCH, apply_explicit_chat_criteria, brand_mentions, collect_chat_criteria, mentions_brand, normalize,
+    read_criteria, refuses_brand_change,
+)
 from userintent.llm import IntentExtractor
 from userintent.schema import UserIntent
 
@@ -112,7 +118,7 @@ ReplyKind = Literal["clarification", "results", "no_results", "tool_answer", "up
 VALID_UI_MODES = frozenset({"auto", "api", "direct", "demo"})
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 _CHAT_FIELD = re.compile(
-    r"(?:body\.)?(?:message|budget_brl|profile_id|limit|conversation_history(?:\.[0-9]{1,3}(?:\.(?:content|role))?)?)"
+    r"(?:body\.)?(?:message|criteria_version|budget_brl|profile_id|limit|conversation_history(?:\.[0-9]{1,3}(?:\.(?:content|role))?)?)"
 )
 
 
@@ -127,6 +133,8 @@ class AgentReply:
     mode_label: str = "Modo Demo"
     tool_used: str | None = None
     ai_summary: str | None = None
+    brand_released: bool = False
+    advice: RejectionAdvice | None = None
 
     @property
     def history_summary(self) -> str | None:
@@ -554,16 +562,15 @@ def _humanize_empty_or_rejected_message(chat_resp: ChatResponse) -> str:
             if rejected_n > 0
             else f"Encontrei alguns anúncios{cat_part}"
         )
-        if budget_brl is not None:
-            return (
-                f"{count_txt}, mas nenhum cabia no limite de {_format_brl_plain(budget_brl)} "
-                "com todas as características que você pediu. "
-                "Quer tentar um valor máximo um pouco maior ou abrir mão de algum detalhe?"
-            )
-        return (
-            f"{count_txt}, mas nenhum reunia exatamente tudo o que você pediu ao mesmo tempo. "
-            "Se quiser, tente flexibilizar a marca, o modelo ou algum detalhe específico."
-        )
+        ceiling = f" O limite era {_format_brl_plain(budget_brl)}." if budget_brl is not None else ""
+        if chat_resp.assistant_message.startswith("Analisei "):
+            return chat_resp.assistant_message.replace(
+                "Os itens foram rejeitados pelos requisitos obrigatórios porque não atendiam ao pedido ou faltavam informações. ",
+                "",
+            ).replace(
+                "Os requisitos obrigatórios não são relaxados automaticamente. ", ""
+            ) + ceiling
+        return f"{count_txt}, mas não consegui confirmar uma opção com todos os requisitos.{ceiling}"
 
     return (
         f"Não encontrei ofertas disponíveis{cat_part} com essa combinação no momento. "
@@ -681,6 +688,8 @@ def _remote_validation_message(resp: httpx.Response) -> str:
                     field = candidate
                     break
     desc = f" no campo {field}" if field else ""
+    if field and field.removeprefix("body.") == "criteria_version":
+        return "A API não aceitou a versão dos critérios da conversa (HTTP 422). Verifique a versão do servidor."
     if field and field.removeprefix("body.").startswith("conversation_history"):
         action = "Inicie uma nova busca e inclua os critérios que deseja manter."
     else:
@@ -729,6 +738,7 @@ def _call_http_api(
         )
 
     headers = {
+        ADVICE_HEADER: "v1",
         "X-API-Key": api_key,
         "X-Request-ID": f"ui-{uuid.uuid4().hex[:12]}",
     }
@@ -756,7 +766,11 @@ def _call_http_api(
             chat_resp = ChatResponse.model_validate(resp.json())
         except ValueError:
             return AgentReply("error", "A API retornou uma resposta inválida.", mode="api", mode_label=mode_label)
-        return _chat_response_to_reply(chat_resp, mode="api", mode_label=mode_label)
+        output = _chat_response_to_reply(chat_resp, mode="api", mode_label=mode_label)
+        if chat_resp.status == "all_rejected" and ADVICE_HEADER in resp.headers:
+            with suppress(ValidationError):
+                return replace(output, advice=RejectionAdvice.model_validate_json(resp.headers[ADVICE_HEADER]))
+        return output
 
     if resp.status_code == 422:
         return AgentReply(kind="error", text=_remote_validation_message(resp), mode="api", mode_label=mode_label)
@@ -830,7 +844,10 @@ def _run_orchestrator_turn(
         explicit_budget_brl=request_payload.budget_brl,
         converter=converter,
     )
-    return _chat_response_to_reply(chat_resp, mode=mode, mode_label=mode_label)
+    output = _chat_response_to_reply(chat_resp, mode=mode, mode_label=mode_label)
+    if chat_resp.status == "all_rejected":
+        return replace(output, advice=rejection_advice(result))
+    return output
 
 
 def ask_product_rag_gateway(
@@ -903,6 +920,8 @@ def _tool_reply(
 ) -> AgentReply | None:
     if decision.action == "buscar_catalogo":
         return None
+    if decision.local_answer is not None:
+        return AgentReply("tool_answer", decision.local_answer, mode=mode, mode_label=label, tool_used=decision.action)
     if decision.action == "clarify":
         return AgentReply("clarification", decision.clarification_text, mode=mode, mode_label=label, tool_used="clarify")
     first = resolve_product_reference(decision.ref_a, active)
@@ -932,19 +951,41 @@ def _prepare_criteria_history(
     *, mode: GatewayMode,
 ) -> list[ChatHistoryMessage] | None:
     """Try whole authentic blocks, then check their identities after packing and sanitization."""
+    category = criterion_value(facts, "category")
+
     def compatible_turn(turn: HistoryTurn) -> bool:
-        observed = {item.key: item for item in read_criteria(turn.text)}
+        observed = {item.key: item for item in read_criteria(
+            turn.text, prior_category=category if isinstance(category, str) else None,
+        )}
         if "brand:*" in observed and "brand:*" not in facts and any(
             key.startswith("brand:") and fact.criterion.kind in {"requirement", "preference"} and fact.turn > turn.turn
             for key, fact in facts.items()
         ):
             observed.pop("brand:*")
-        if any(key not in facts or item != facts[key].criterion for key, item in observed.items()):
-            return False
+        # Keep a shared source only when a later explicit turn supersedes
+        # its old cap, condition or brand. Verify replay after sanitization.
+        shared = any(fact.turn == turn.turn and key in observed for key, fact in facts.items())
+        for key, item in observed.items():
+            if key in facts and item == facts[key].criterion:
+                continue
+            replacement = facts.get(key)
+            if key.startswith("brand:") and item.kind in {"requirement", "preference"}:
+                replacement = replacement or facts.get("brand:*")
+                if replacement and replacement.criterion.kind not in {"waiver", "exclusion"}:
+                    return False
+            elif key in {"condition", "ceiling"} and replacement and replacement.criterion.kind == "waiver":
+                if not replacement.explicit:
+                    return False
+            elif key != "ceiling" or not replacement or not isinstance(replacement.criterion.value, Decimal):
+                return False
+            if not shared or not replacement or replacement.control or replacement.turn <= turn.turn:
+                return False
         for key, fact in facts.items():
             if key in observed or not key.startswith("brand:") or fact.criterion.kind not in {"waiver", "exclusion"}:
                 continue
             brand = fact.criterion.value
+            if key == "brand:*" and all(f"brand:{name}" in observed for name in brand_mentions(turn.text)):
+                continue
             if mentions_brand(turn.text, brand if isinstance(brand, str) else None):
                 return False
         return True
@@ -958,9 +999,12 @@ def _prepare_criteria_history(
     packed = _pack_history(raw, settings)
     packed_users = [item.content for item in packed if item.role == "user"]
     retained = compatible[len(compatible) - len(packed_users):]
-    sanitized_users = [
-        item["content"] for item in sanitize_conversation_history(packed, current.text) if item["role"] == "user"
-    ]
+    sanitized = sanitize_conversation_history(packed, current.text)
+    sanitized_users = [item["content"] for item in sanitized if item["role"] == "user"]
+    replayed, _ = collect_chat_criteria(current.text, sanitized)
+    if any(key not in facts or facts[key].criterion != item for key, item in replayed.items()
+           if key in {"ceiling", "condition"} or key.startswith("brand:")):
+        return None
     available = {
         turn.turn for turn, text in zip(retained, packed_users, strict=True)
         if text == turn.text and text in sanitized_users
@@ -988,7 +1032,99 @@ def _prepare_criteria_history(
             return None
         if not fact.control and fact.turn not in available:
             return None
+        if key.startswith("feature:") and replayed.get(key) != criterion:
+            return None
     return packed
+
+
+def _brand_offer(facts: dict[str, Fact]) -> str:
+    names = [str(f.criterion.value).title() for k, f in facts.items()
+             if k.startswith("brand:") and f.criterion.kind == "requirement"]
+    if len(names) != 1:
+        return ""
+    ram = criterion_value(facts, "feature:ram")
+    keep = f"os {ram.replace('GB RAM', ' GB de RAM')} e os demais critérios" if isinstance(ram, str) else "os demais critérios"
+    return f"Posso procurar outras marcas além de {names[0]}, mantendo {keep}?"
+
+
+def _price_hint(evidence: RejectionAdvice | CompletedSearch) -> str:
+    if evidence.nearest_brl is not None:
+        return (f"Uma opção que atende aos demais requisitos sai por cerca de "
+                f"{_format_brl_plain(evidence.nearest_brl)} com frete.")
+    if evidence.item_floor_brl is not None:
+        return (f"Entre as opções que atendem aos demais requisitos, encontrei uma por "
+                f"{_format_brl_plain(evidence.item_floor_brl)} só pelo produto, sem contar o frete.")
+    return ""
+
+
+def _suggestion(advice: RejectionAdvice | None, offer: str, *, has_brand: bool) -> str:
+    if offer:
+        if advice and advice.brand_only:
+            n = advice.brand_only
+            count = "uma opção compatível" if n == 1 else f"{n} opções compatíveis"
+            return f"Sem exigir a marca, encontrei {count} com os demais requisitos. {offer}"
+        return f"Ainda não sei se mudar a marca basta. {offer}"
+    if not advice or not advice.evaluated:
+        return "Não tenho dados para confirmar qual mudança ajudaria. Qual critério você aceita rever?"
+    if not has_brand:
+        why = "Há opções acima do limite." if advice.over_limit else ""
+    elif advice.over_limit == advice.evaluated:
+        why = "Todos os anúncios analisados ficaram fora do limite. Outra marca pode ajudar, mas ainda não tenho uma opção confirmada."
+    else:
+        why = "Não consegui confirmar uma opção mudando apenas a marca."
+    if hint := _price_hint(advice):
+        return f"{why} {hint} Qual limite você aceitaria considerar?"
+    if advice.over_limit:
+        return f"{why} Posso manter os requisitos técnicos. Até quanto você aceitaria gastar?"
+    if advice.unknown:
+        return "Faltam informações nos anúncios. Qual especificação você quer que eu priorize na próxima busca?"
+    return "Qual é a sua prioridade? Podemos rever um requisito por vez sem mudar os demais."
+
+
+def _is_hypothesis(text: str, *, question: bool) -> bool:
+    """Recognize conditional questions before a price or brand becomes a command."""
+    if POLITE_SEARCH.match(text):
+        return False
+    if text.startswith(("e se ", "o que muda se ", "o que acontece se ")):
+        return True
+    if re.match(r"^(?:se (?:eu|a gente|puder|for|fosse|trocar|mudar|abrir|tirar|aumentar|subir)|"
+                r"sera que (?:mudar|tirar|trocar|abrir|aumentar|com|sem))\b", text):
+        return True
+    if not re.match(r"^(?:e )?(?:com|sem)\b", text):
+        return False
+    if re.search(r"\b(?:busque|procure|pesquise|mostre|comprar|encontre)\b", text):
+        return False
+    return bool((question and text.startswith("e ")) or re.search(
+        r"\b(?:ajuda|resolve|consigo|ja da|fica mais facil|caberia|seria possivel)\b", text
+    ))
+
+
+def _budget_scenario(last: CompletedSearch, text: str) -> str | None:
+    """Only compare a single proposed ceiling with evidence from the previous search."""
+    criteria = read_criteria(text)
+    if len(criteria) != 1 or criteria[0].key != "ceiling" or not isinstance(criteria[0].value, Decimal):
+        return None
+    cap = criteria[0].value
+    total, item = last.nearest_brl, last.item_floor_brl
+    if total is None and item is None:
+        bound = "até" if criteria[0].inclusive else "abaixo de"
+        return (
+            f"Ainda não consegui confirmar uma opção {bound} {_format_brl_plain(cap)} "
+            "que atenda aos demais requisitos. Para conferir, precisaria refazer a busca "
+            "mudando só o teto. Mantive o orçamento original."
+        )
+    if total is not None and (total < cap or (criteria[0].inclusive and total == cap)):
+        reason = f"Uma opção caberia nesse limite por cerca de {_format_brl_plain(total)} com frete."
+    elif item is not None and (item < cap or (criteria[0].inclusive and item == cap)):
+        reason = (f"O produto de {_format_brl_plain(item)} caberia nesse limite, "
+                  "mas ainda preciso confirmar o frete.")
+    else:
+        values = [p for p in (item, total) if p is not None]
+        lowest = min(values)
+        shipping = "com frete" if lowest == total else "sem contar o frete"
+        why = "acima desse valor" if lowest > cap else "no limite que você pediu para não atingir"
+        reason = f"A opção mais próxima dos demais requisitos custa {_format_brl_plain(lowest)} {shipping}, {why}."
+    return f"{reason} Mantive o orçamento original."
 
 
 def _state_turn(
@@ -1008,9 +1144,90 @@ def _state_turn(
             return reply("ignored")
         state.latest_turn = turn
         state.change_mode(mode)
+        # A short assent can only answer the immediately preceding proposal.
+        confirmation, state.confirmation = state.confirmation, None
+        last = state.completed
+        offer = ""
+        text = normalize(message).strip(" .!?")
+        if not budget_changed and not profile_changed:
+            hypothetical = _is_hypothesis(text, question=message.rstrip().endswith("?"))
+            alternatives = re.fullmatch(
+                r"(?:(?:me )?(?:mostre|sugira|quero ver|tem|quais sao)(?: as| os| outras)? "
+                r"(?:alternativas|opcoes mais proximas|resultados mais proximos|mais proximos)|"
+                r"quais (?:outras )?alternativas (?:voce )?(?:sugere|recomenda|tenho)|"
+                r"o que (?:da pra|posso|podemos) (?:mudar|ajustar|flexibilizar))", text
+            )
+            if hypothetical and (not last or state.pending):
+                return reply("clarification", "Ainda não tenho resultados para avaliar essa hipótese. Mantive o pedido como está.")
+            if last and not state.pending and (hypothetical or (alternatives and not last.has_results)):
+                if last.confirm_search or {k: f.criterion for k, f in state.facts.items()} != {
+                    k: f.criterion for k, f in last.facts.items()
+                }:
+                    state.confirmation = "search"
+                    return reply("clarification", "Ainda não testei os ajustes mais recentes. Posso pesquisar agora?")
+                if last.has_results:
+                    return reply("clarification", "A lista atual usa os critérios anteriores. Para testar outra combinação, diga qual critério devo mudar.")
+                if hypothetical and (scenario := _budget_scenario(last, text)):
+                    return reply("clarification", scenario)
+                brand_question = "marca" in text or bool(brand_mentions(text))
+                if hypothetical and not brand_question:
+                    if not re.search(r"\b(?:orcamento|limite|teto|preco|aumentar|subir)\b|r\$", text):
+                        return reply("clarification", f"{last.diagnosis} Mantive os critérios. Qual mudança quer avaliar?")
+                    if criterion_value(state.facts, "ceiling") is None:
+                        return reply("clarification", "Você ainda não definiu um teto de preço. Mantive os demais critérios.")
+                    return reply("clarification", f"{_price_hint(last) or last.diagnosis} Não alterei seu limite.")
+                if last.offer_other_brands:
+                    state.confirmation = "brand"
+                return reply("clarification", last.suggestion or last.diagnosis)
+        if confirmation == "search" and last and not budget_changed and not profile_changed:
+            if text in {"nao", "nao quero"}:
+                state.completed = replace(last, confirm_search=False)
+                return reply("clarification", "Não fiz outra busca. Guardei os ajustes para quando você quiser pesquisar.")
+            if text in {"sim", "pode", "pode ser", "ok"}:
+                message = "Busque novamente"
+                text = normalize(message)
+        if last and not last.has_results and not state.pending and not budget_changed and not profile_changed:
+            offer = _brand_offer(state.facts) if last.offer_other_brands else ""
+            keep_brand = re.fullmatch(r"(?:so|apenas|tem que ser|nao abro mao da|quero manter a?) ([a-z]+)", text)
+            if ((keep_brand and f"brand:{keep_brand[1]}" in state.facts)
+                    or (refuses_brand_change(message) and _brand_offer(state.facts))
+                    or (offer and text in {"nao", "nao quero", "prefiro manter", "mantenha a marca"})):
+                hint = _price_hint(last) if not last.confirm_search else ""
+                response_text = "Vou manter a marca. " + (
+                    f"{hint} Qual limite você aceitaria considerar?" if hint else "Há outro detalhe que você aceita mudar?"
+                )
+                state.completed = replace(last, offer_other_brands=False, suggestion=response_text)
+                return reply("clarification", response_text)
+            if text == "outras marcas" and not offer and _brand_offer(state.facts):
+                message = "Pode ser qualquer marca"
+            elif re.fullmatch(r"(?:sim|pode(?: ser)?|ok|flexibiliz[ea]|pode flexibilizar|aceito|vamos la|outras marcas)", text):
+                if not offer:
+                    return reply("clarification", "O que posso ajustar? Vou manter os demais requisitos.")
+                if confirmation != "brand" and text != "outras marcas":
+                    state.confirmation = "brand"
+                    return reply("clarification", offer)
+                # Resolve the user's assent against the single outstanding proposal.
+                message = "Busque novamente, qualquer marca"
+            elif re.fullmatch(
+                r"(?:o que (?:esta |ta )?falt(?:ando|ou|a)|qual requisito nao foi atendido|"
+                r"por que(?: nao (?:achou|encontrou|deu certo))?|(?:mostre|quero ver) (?:os |as )?mais proxim[oa]s|"
+                r"quais (?:os )?(?:motivos|alternativas|requisitos)|"
+                r"por que foram rejeitad[oa]s|quais requisitos nao foram atendidos|"
+                r"(?:mostre|quero ver)(?: os| as)? (?:alternativas|resultados mais proximos))", text
+            ):
+                if offer:
+                    state.confirmation = "brand"
+                return reply("clarification", f"{last.diagnosis} {offer}".strip())
         current = HistoryTurn(turn, message)
         eligible = active if state.references_valid and result_generation == state.generation else ()
         details = state.details
+        if not eligible and (last or state.pending) and re.search(
+            r"#\d+|\b(?:compare|qual desses|qual deles|tem algum mais barato|qual (?:e )?o mais leve|"
+            r"o que (?:esta |ta )?faltando)\b", normalize(message)
+        ):
+            return reply("clarification", "Ainda não há opções para comparar. " + (
+                last.diagnosis if last and not last.has_results and not state.pending else "Vamos concluir a busca primeiro?"
+            ))
         if re.search(r"\bqual(?: deles| dos dois)? (?:e )?(?:[oa] )?mais leve\b", normalize(message)):
             answer = answer_lightest_product(message, eligible) if eligible else None
             if answer is None:
@@ -1023,36 +1240,45 @@ def _state_turn(
             return output
         decision = route_turn_deterministic(message, eligible)
 
+        if not eligible and decision.action != "buscar_catalogo":
+            return reply("clarification", "Não há opções disponíveis para consultar. Quer ajustar a busca?")
         if decision.action == "buscar_catalogo":
             action = transition(
                 state, message, turn, budget=budget, budget_changed=budget_changed,
                 profile=profile, profile_changed=profile_changed,
             )
-            history = state.history
+            # Unlabelled turns (e.g. "16 GB") belong to the old category too.
+            # Keep the visible UI transcript separate from the planner history.
+            history = () if action.scope_changed else state.history
             if not action.commit:
                 return reply("clarification", action.text)
             if action.action in ("clarify", "update"):
                 if action.scope_changed:
                     state.invalidate_references()
                     state.results_stale = state.completed is not None
-                output = reply("clarification" if action.action == "clarify" else "updated", action.text)
+                note = action.text
+                if action.scope_changed and last and not last.has_results:
+                    state.completed = None
+                elif last and not last.has_results and action.action == "update":
+                    changed = {k: f.criterion for k, f in action.facts.items()} != {
+                        k: f.criterion for k, f in last.facts.items()
+                    }
+                    if changed:
+                        state.confirmation = "search"
+                        state.completed = replace(last, offer_other_brands=False, confirm_search=True)
+                        note = "Atualizei os critérios. Posso pesquisar agora?"
+                        if "brand:*" in action.facts and action.facts["brand:*"].turn == turn:
+                            note = "Vou considerar outras marcas e manter os demais critérios. Posso pesquisar agora?"
+                    else:
+                        if offer:
+                            state.confirmation = "brand"
+                        state.completed = replace(last, confirm_search=False)
+                        note = f"Mantive os critérios da última busca. {offer if last.offer_other_brands else last.diagnosis}"
+                output = reply("clarification" if action.action == "clarify" else "updated", note)
                 state.facts = action.facts
                 state.history = (*history, replace(current, summary=output.history_summary))
                 state.pending = PendingSearch(action.facts, action.reason) if action.reason else None
                 return output
-            completed = state.completed.facts if state.completed and not action.scope_changed else {}
-            unconfirmed = [
-                str(fact.criterion.value) for key, fact in action.facts.items()
-                if fact.turn != turn and key not in {"category", "use", "profile"}
-                and fact.criterion.kind != "waiver"
-                and not (key == "ceiling" and fact.criterion.kind == "requirement" and fact.criterion.inclusive)
-                and fact != completed.get(key)
-            ]
-            if mode == "api" and unconfirmed:
-                return reply(
-                    "clarification",
-                    "Inclua no pedido atual os critérios novos que quer aplicar: " + ", ".join(unconfirmed) + ".",
-                )
             packed = _prepare_criteria_history(action.facts, history, current, settings, mode=mode)
             if packed is None:
                 output = reply(
@@ -1096,6 +1322,7 @@ def _state_turn(
     )
     output = _search_reply(
         message, packed,
+        reconcile_chat_criteria=mode == "api" and bool(packed),
         budget_brl=typed_ceiling,
         profile_id=selected_profile if isinstance(selected_profile, str) else None,
         limit=limit, settings=settings, mode=mode, mode_label=label, env=env,
@@ -1118,7 +1345,26 @@ def _state_turn(
             state.pending = None
             state.invalidate_references()
             response = output.payload.search_results if output.payload else None
-            state.completed = CompletedSearch(turn, action.facts, output.kind == "results", response.profile_id if response else None)
+            diagnosis = (output.text or "") if output.kind == "no_results" else ""
+            rejected = output.payload and output.payload.status == "all_rejected"
+            advice = output.advice
+            # Older servers may only report a total. Never promise a match in that case.
+            allow_brand = advice.brand_only if advice else not diagnosis.startswith("Analisei ")
+            offer = _brand_offer(action.facts) if rejected and allow_brand else ""
+            suggestion = _suggestion(advice, offer, has_brand=bool(_brand_offer(action.facts))) if diagnosis else ""
+            released = bool(last and "brand:*" in action.facts and not action.scope_changed and _brand_offer(last.facts))
+            if rejected:
+                if offer:
+                    state.confirmation = "brand"
+                output = replace(output, text=f"{diagnosis} {suggestion}")
+            elif released and output.kind == "results":
+                output = replace(output, brand_released=True, text=f"Considerei outras marcas e mantive os demais critérios. {output.text}")
+            state.completed = CompletedSearch(
+                turn, action.facts, output.kind == "results", response.profile_id if response else None,
+                diagnosis, bool(offer), suggestion=suggestion,
+                nearest_brl=advice.nearest_brl if advice else None,
+                item_floor_brl=advice.item_floor_brl if advice else None,
+            )
             state.references_valid = output.kind == "results"
             state.results_stale = False
         return output
@@ -1228,12 +1474,14 @@ def _search_reply(
     budget_brl: Decimal | None, profile_id: str | None, limit: int,
     settings: Settings, mode: GatewayMode, mode_label: str, env: Mapping[str, str],
     http_client: httpx.Client | None, genai_client: Any, on_step: StepProgressCallback | None,
+    reconcile_chat_criteria: bool = False,
 ) -> AgentReply:
     if mode != "demo":
         _notify_step(on_step, "prepare_intent_and_plan", "Interpretando seu pedido e critérios técnicos")
     safe_limit = min(max(1, limit), settings.search_max_limit)
     try:
         chat_request = ChatRequest(
+            criteria_version="v1" if reconcile_chat_criteria else None,
             message=message,
             conversation_history=validated_history,
             budget_brl=budget_brl,
@@ -1338,6 +1586,7 @@ def _search_reply(
     )
     return AgentReply(
         kind=demo_reply.kind,
+        advice=demo_reply.advice,
         text=demo_reply.text,
         payload=demo_reply.payload,
         mode=demo_reply.mode,
