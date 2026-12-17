@@ -18,6 +18,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import os
+import re
 import secrets
 import threading
 import uuid
@@ -31,6 +32,7 @@ from typing import Any, Literal
 import httpx
 import numpy as np
 from dotenv import load_dotenv
+from pydantic import ValidationError
 
 from buscai.advisor import (
     ProductQAResult,
@@ -40,9 +42,23 @@ from buscai.advisor import (
     resolve_product_reference,
     route_turn_with_function_calling,
 )
-from buscai.api.chat import build_chat_response, sanitize_conversation_history
+from buscai.api.chat import (
+    SAFE_ASSISTANT_SUMMARIES,
+    build_chat_response,
+    sanitize_conversation_history,
+    summarize_chat_turn,
+)
 from buscai.api.errors import map_orchestration_error
-from buscai.api.schemas import ChatHistoryMessage, ChatRequest, ChatResponse
+from buscai.api.schemas import (
+    MAX_HTTP_CHAT_HISTORY_MESSAGE_LENGTH,
+    MAX_HTTP_CHAT_HISTORY_MESSAGES,
+    MAX_HTTP_CHAT_HISTORY_TOTAL_CHARS,
+    MAX_HTTP_CHAT_MESSAGE_LENGTH,
+    ChatHistoryMessage,
+    ChatRequest,
+    ChatResponse,
+    normalize_chat_text,
+)
 from buscai.app.service.demo_provider import build_demo_orchestrator
 from buscai.catalog_registry import load_default_registry
 from buscai.config import Settings, is_placeholder_secret, load_settings
@@ -79,6 +95,9 @@ ReplyKind = Literal["clarification", "results", "no_results", "tool_answer", "er
 
 VALID_UI_MODES = frozenset({"auto", "api", "direct", "demo"})
 _REPO_ROOT = Path(__file__).resolve().parents[4]
+_CHAT_FIELD = re.compile(
+    r"(?:body\.)?(?:message|budget_brl|profile_id|limit|conversation_history(?:\.[0-9]{1,3}(?:\.(?:content|role))?)?)"
+)
 
 
 @dataclass(frozen=True)
@@ -92,6 +111,18 @@ class AgentReply:
     mode_label: str = "Modo Demo"
     tool_used: str | None = None
     ai_summary: str | None = None
+
+    @property
+    def history_summary(self) -> str | None:
+        if self.kind == "error":
+            return None
+        if self.payload is not None:
+            return summarize_chat_turn(self.payload.status)
+        if self.kind == "clarification":
+            return summarize_chat_turn("clarification_needed")
+        if self.kind == "tool_answer" and self.tool_used:
+            return summarize_chat_turn(self.tool_used)
+        return None
 
 
 @dataclass(frozen=True)
@@ -546,24 +577,87 @@ def _chat_response_to_reply(
 def _normalize_inputs(
     message_or_history: str | Sequence[str],
     conversation_history: Sequence[Mapping[str, str]] | None,
-) -> tuple[str, list[ChatHistoryMessage]]:
+) -> tuple[str, Sequence[Mapping[str, str]]]:
     if isinstance(message_or_history, str):
-        message = message_or_history.strip()
-        raw_turns = list(conversation_history or ())
-    else:
-        non_empty = [str(m).strip() for m in message_or_history if str(m).strip()]
-        if not non_empty:
-            return "", []
-        message = non_empty[-1]
-        raw_turns = [{"role": "user", "content": item} for item in non_empty[:-1]]
+        return normalize_chat_text(message_or_history), conversation_history or ()
 
-    validated_history: list[ChatHistoryMessage] = []
-    for item in raw_turns[-12:]:
-        role = str(item.get("role", "")).strip().lower()
-        content = str(item.get("content", "")).strip()
-        if role in {"user", "assistant"} and content:
-            validated_history.append(ChatHistoryMessage(role=role, content=content[:1800]))  # type: ignore[arg-type]
-    return message, validated_history
+    non_empty = [text for item in message_or_history if (text := normalize_chat_text(item))]
+    if not non_empty:
+        return "", ()
+    return non_empty[-1], [{"role": "user", "content": text} for text in non_empty[:-1]]
+
+
+def _pack_history(
+    history: Sequence[Mapping[str, str]], settings: Settings
+) -> list[ChatHistoryMessage]:
+    """Retém os blocos recentes que cabem juntos, sem cortar texto do usuário."""
+    max_count = min(settings.chat_max_history_messages, MAX_HTTP_CHAT_HISTORY_MESSAGES)
+    if max_count == 0:
+        return []
+    max_entry = min(settings.chat_max_message_chars, MAX_HTTP_CHAT_HISTORY_MESSAGE_LENGTH)
+    max_total = min(settings.chat_max_history_total_chars, MAX_HTTP_CHAT_HISTORY_TOTAL_CHARS)
+
+    blocks: list[list[tuple[Literal["user", "assistant"], str]]] = []
+    for turn in history:
+        raw_role = turn.get("role")
+        raw_content = turn.get("content")
+        if not isinstance(raw_role, str) or not isinstance(raw_content, str):
+            continue
+        role = raw_role.strip().lower()
+        content = normalize_chat_text(raw_content)
+        if role == "user" and content:
+            blocks.append([("user", content)])
+        elif role == "assistant" and blocks and content in SAFE_ASSISTANT_SUMMARIES:
+            blocks[-1].append(("assistant", content))
+
+    retained = []
+    remaining_count = max_count
+    remaining_chars = max_total
+    for block in reversed(blocks):
+        block_length = sum(len(content) for _, content in block)
+        if (
+            len(block) > remaining_count
+            or block_length > remaining_chars
+            or any(len(content) > max_entry for _, content in block)
+        ):
+            break
+        retained.append(block)
+        remaining_count -= len(block)
+        remaining_chars -= block_length
+
+    return [
+        ChatHistoryMessage(role=role, content=content)
+        for block in reversed(retained)
+        for role, content in block
+    ]
+
+
+def _remote_validation_message(resp: httpx.Response) -> str:
+    try:
+        payload = resp.json()
+    except ValueError:
+        payload = None
+    field = None
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        details = error.get("details") if isinstance(error, dict) else payload.get("detail")
+        if isinstance(details, list):
+            for detail in details:
+                if not isinstance(detail, dict):
+                    continue
+                candidate = detail.get("field")
+                location = detail.get("loc")
+                if isinstance(location, list) and all(isinstance(part, (str, int)) for part in location):
+                    candidate = ".".join(str(part) for part in location)
+                if isinstance(candidate, str) and _CHAT_FIELD.fullmatch(candidate):
+                    field = candidate
+                    break
+    desc = f" no campo {field}" if field else ""
+    if field and field.removeprefix("body.").startswith("conversation_history"):
+        action = "Inicie uma nova busca e inclua os critérios que deseja manter."
+    else:
+        action = "Revise os critérios e os filtros antes de tentar novamente."
+    return f"A API rejeitou a entrada{desc} (HTTP 422). {action}"
 
 
 def _notify_step(
@@ -632,6 +726,9 @@ def _call_http_api(
     if resp.status_code == 200:
         chat_resp = ChatResponse.model_validate(resp.json())
         return _chat_response_to_reply(chat_resp, mode="api", mode_label=mode_label)
+
+    if resp.status_code == 422:
+        return AgentReply(kind="error", text=_remote_validation_message(resp), mode="api", mode_label=mode_label)
 
     error_msg = f"A API retornou HTTP {resp.status_code}."
     with suppress(Exception):
@@ -776,7 +873,7 @@ def ask_agent(
         )
 
     mode, mode_label = resolve_gateway_mode(settings, mode_override=mode_override, environ=env)
-    message, validated_history = _normalize_inputs(message_or_history, conversation_history)
+    message, raw_history = _normalize_inputs(message_or_history, conversation_history)
     if not message:
         return AgentReply(
             kind="clarification",
@@ -784,6 +881,17 @@ def ask_agent(
             mode=mode,
             mode_label=mode_label,
         )
+
+    max_message = min(settings.chat_max_message_chars, MAX_HTTP_CHAT_MESSAGE_LENGTH)
+    if len(message) > max_message:
+        return AgentReply(
+            kind="error",
+            text=f"A mensagem tem {len(message)} caracteres. Reescreva com até {max_message}, mantendo seus critérios.",
+            mode=mode,
+            mode_label=mode_label,
+        )
+
+    validated_history = _pack_history(raw_history, settings)
 
     # Roteamento inteligente do Agente (Function Calling nativo no modo real + determinístico no Demo)
     active_list = list(active_products or ())
@@ -869,18 +977,24 @@ def ask_agent(
             tool_used="consultar_ficha_produto",
         )
 
-    effective_msg = (decision.search_query or message).strip()[:500]
     safe_limit = min(max(1, limit), settings.search_max_limit)
     try:
         chat_request = ChatRequest(
-            message=effective_msg,
-            conversation_history=validated_history[-settings.chat_max_history_messages :],
+            message=message,
+            conversation_history=validated_history,
             budget_brl=budget_brl,
             profile_id=profile_id,
             limit=safe_limit,
         )
-    except ValueError as exc:
-        return AgentReply(kind="error", text=f"Entrada inválida: {exc}", mode=mode, mode_label=mode_label)
+    except ValidationError as exc:
+        detail = exc.errors(include_input=False, include_url=False)[0]
+        field = ".".join(str(part) for part in detail["loc"])
+        return AgentReply(
+            kind="error",
+            text=f"Revise o campo {field}. {detail['msg']}",
+            mode=mode,
+            mode_label=mode_label,
+        )
 
     if mode == "api":
         return _call_http_api(
@@ -922,7 +1036,7 @@ def ask_agent(
             ):
                 _notify_step(on_step, "explain_results", "Preparando parecer sincero sobre as melhores opções")
                 llm_note = generate_grounded_ranking_summary(
-                    effective_msg,
+                    chat_request.message,
                     base_reply.payload.search_results.products,
                     gemini_api_key=gemini_key,
                     gemini_model=settings.gemini_model,
@@ -967,7 +1081,7 @@ def ask_agent(
         and demo_reply.payload.search_results is not None
     ):
         ai_note = generate_grounded_ranking_summary(
-            effective_msg,
+            chat_request.message,
             demo_reply.payload.search_results.products,
             genai_client=genai_client,
         )

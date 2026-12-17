@@ -127,7 +127,9 @@ def init_state() -> None:
         ss.last_url_page = valid_url_page
 
     ss.setdefault("messages", [])
-    ss.setdefault("llm_history", [])
+    # Sessões antigas podem ter texto integral de ferramentas e erros nessa chave.
+    ss.pop("llm_history", None)
+    ss.setdefault("search_history", [])
     ss.setdefault("awaiting_agent", False)
     ss.setdefault("pending_user_text", "")
     ss.setdefault("pending_budget", None)
@@ -161,7 +163,7 @@ def reset_conversation() -> None:
     ss = st.session_state
     navigate_to("busca")
     ss.messages = []
-    ss.llm_history = []
+    ss.search_history = []
     ss.awaiting_agent = False
     ss.pending_user_text = ""
     ss.pending_budget = None
@@ -423,7 +425,7 @@ def process_pending(*, chat_slot: Any | None = None) -> None:
 
     reply = ask_agent(
         user_msg,
-        conversation_history=ss.llm_history,
+        conversation_history=ss.search_history,
         budget_brl=ss.pending_budget,
         profile_id=profile_arg,
         active_products=active_prods,
@@ -435,14 +437,11 @@ def process_pending(*, chat_slot: Any | None = None) -> None:
     ss.pending_user_text = ""
     ss.mode_label = reply.mode_label
 
-    if user_msg:
-        ss.llm_history.append({"role": "user", "content": user_msg})
-    if reply.payload is not None and reply.payload.conversation_context is not None:
-        summary = reply.payload.conversation_context.assistant_turn_summary
+    summary = reply.history_summary
+    if user_msg and (summary or reply.kind == "tool_answer"):
+        ss.search_history.append({"role": "user", "content": user_msg})
         if summary:
-            ss.llm_history.append({"role": "assistant", "content": summary})
-    elif reply.text:
-        ss.llm_history.append({"role": "assistant", "content": reply.text})
+            ss.search_history.append({"role": "assistant", "content": summary})
 
     if reply.kind == "results" and reply.payload is not None:
         ss.search_result = reply.payload
