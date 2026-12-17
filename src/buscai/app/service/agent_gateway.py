@@ -24,7 +24,7 @@ import threading
 import uuid
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
@@ -36,12 +36,16 @@ from pydantic import ValidationError
 
 from buscai.advisor import (
     ProductQAResult,
-    answer_product_question,
+    ToolRoutingDecision,
+    answer_product_question_deterministic,
+    build_product_rag_context,
     compare_product_groups,
     generate_grounded_ranking_summary,
     resolve_product_reference,
+    route_turn_deterministic,
     route_turn_with_function_calling,
 )
+from buscai.advisor.agent_tools import answer_lightest_product
 from buscai.api.chat import (
     SAFE_ASSISTANT_SUMMARIES,
     build_chat_response,
@@ -60,6 +64,16 @@ from buscai.api.schemas import (
     normalize_chat_text,
 )
 from buscai.app.service.demo_provider import build_demo_orchestrator
+from buscai.app.service.chat_state import (
+    ChatState,
+    CompletedSearch,
+    Fact,
+    HistoryTurn,
+    PendingSearch,
+    ResultDetails,
+    transition,
+    value as criterion_value,
+)
 from buscai.catalog_registry import load_default_registry
 from buscai.config import Settings, is_placeholder_secret, load_settings
 from buscai.observability import configure_logging
@@ -76,7 +90,7 @@ from buscai.ranking.pipeline import RankingPipeline
 from buscai.search.ebay_auth import EbayOAuthClient
 from buscai.search.ebay_backend import EbayLiveBackend
 from buscai.search.query_builder import QueryBuilder
-from buscai.search.quota import QuotaGuard
+from buscai.search.quota import QuotaGuard, RequestCallBudget
 from buscai.semantic.embeddings import (
     DeterministicStubEmbeddingProvider,
     EmbeddingError,
@@ -88,10 +102,12 @@ from buscai.semantic.embeddings import (
 )
 from buscai.semantic.pipeline import SemanticSearchProcessor
 from buscai.validation.pipeline import ValidationPipeline
+from userintent.chat_criteria import apply_explicit_chat_criteria, mentions_brand, normalize, read_criteria
 from userintent.llm import IntentExtractor
+from userintent.schema import UserIntent
 
 GatewayMode = Literal["api", "direct", "demo"]
-ReplyKind = Literal["clarification", "results", "no_results", "tool_answer", "error"]
+ReplyKind = Literal["clarification", "results", "no_results", "tool_answer", "updated", "error", "ignored"]
 
 VALID_UI_MODES = frozenset({"auto", "api", "direct", "demo"})
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -114,7 +130,7 @@ class AgentReply:
 
     @property
     def history_summary(self) -> str | None:
-        if self.kind == "error":
+        if self.kind in ("error", "ignored"):
             return None
         if self.payload is not None:
             return summarize_chat_turn(self.payload.status)
@@ -266,6 +282,18 @@ def _build_safe_embedding_service(
     )
 
 
+class _DirectChatExtractor(IntentExtractor):
+    """Apply UI criteria only in the local runtime, outside the public API."""
+
+    def extract(
+        self, user_text: str, *,
+        conversation_history: Sequence[Mapping[str, str]] | None = None,
+        request_id: str | None = None,
+    ) -> UserIntent:
+        extracted = super().extract(user_text, conversation_history=conversation_history, request_id=request_id)
+        return apply_explicit_chat_criteria(extracted, user_text, conversation_history)
+
+
 class _DirectRuntimeCache:
     """Mantém clientes OAuth/Embeddings vivos em memória sem cachear anúncios."""
 
@@ -323,7 +351,7 @@ class _DirectRuntimeCache:
                 marketplace_id=settings.ebay_marketplace_id,
             )
             deps = OrchestrationDependencies(
-                extractor=IntentExtractor.from_settings(settings, logger=logger),
+                extractor=_DirectChatExtractor.from_settings(settings, logger=logger),
                 query_builder=query_builder,
                 search_backend=ebay_backend,
                 semantic_processor=SemanticSearchProcessor(embedding_service, logger=logger),
@@ -724,7 +752,10 @@ def _call_http_api(
     _notify_step(on_step, "rank_candidates", "Organizando notas (0–100) e recomendações")
 
     if resp.status_code == 200:
-        chat_resp = ChatResponse.model_validate(resp.json())
+        try:
+            chat_resp = ChatResponse.model_validate(resp.json())
+        except ValueError:
+            return AgentReply("error", "A API retornou uma resposta inválida.", mode="api", mode_label=mode_label)
         return _chat_response_to_reply(chat_resp, mode="api", mode_label=mode_label)
 
     if resp.status_code == 422:
@@ -810,40 +841,287 @@ def ask_product_rag_gateway(
     environ: Mapping[str, str] | None = None,
     genai_client: Any | None = None,
     on_step: StepProgressCallback | None = None,
+    details: ResultDetails | None = None,
+    call_budget: RequestCallBudget | None = None,
 ) -> ProductQAResult:
-    """Executa o Tira-Dúvidas Técnico RAG sobre um produto (com enriquecimento getItem sob demanda no modo real)."""
+    """Responde pela ficha disponível, com enriquecimento direto sob orçamento e por geração."""
     env = _load_effective_environ(environ)
     settings = load_settings(environ=env)
     mode, _ = resolve_gateway_mode(settings, mode_override=mode_override, environ=env)
 
     _notify_step(on_step, "rag_lookup", "Consultando ficha técnica oficial do anúncio")
-    enriched = None
-    gemini_key: str | None = None
-    if mode == "direct" and settings.is_gemini_configured:
-        gemini_key = settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else None
-        offers = getattr(group_or_offer, "offers", None) or [group_or_offer]
-        rep = offers[0] if offers else None
-        if rep is not None and not getattr(rep, "details_loaded", False) and settings.is_ebay_configured:
-            item_id = getattr(rep, "item_id", None)
-            if isinstance(item_id, str) and item_id.strip():
-                with suppress(Exception):
-                    live_backend = _DIRECT_RUNTIME.get_live_backend(settings, environ=env)
-                    enriched = live_backend.get_item_details(item_id)
+    context = build_product_rag_context(group_or_offer)
+    _notify_step(on_step, "rag_verify", "Verificando as evidências na ficha do anúncio")
+    local = answer_product_question_deterministic(question, context)
+    if local.grounded_in_evidence or mode != "direct" or details is None:
+        return local
 
-    _notify_step(on_step, "rag_verify", "Verificando evidências oficiais sem inventar dados")
-    return answer_product_question(
-        question,
-        group_or_offer,
-        enriched_candidate=enriched,
-        gemini_api_key=gemini_key,
-        gemini_model=settings.gemini_model,
-        genai_client=genai_client,
+    offers = getattr(group_or_offer, "offers", None) or [group_or_offer]
+    representative = offers[0]
+    item_id = getattr(representative, "item_id", None)
+    if not isinstance(item_id, str) or not item_id.strip() or getattr(representative, "details_loaded", False):
+        return local
+    with details.lock:
+        if item_id not in details.items:
+            if not settings.is_ebay_configured or call_budget is None or not call_budget.remaining_get_item_calls:
+                return local
+            try:
+                ensure_tracing_disabled(env)
+                ensure_tracing_disabled()
+            except TracingPolicyViolationError:
+                return local.model_copy(update={"answer": f"{local.answer} Consulta externa bloqueada pelo tracing ativo."})
+            details.items[item_id] = None
+            try:
+                backend = _DIRECT_RUNTIME.get_live_backend(settings, environ=env)
+                details.items[item_id] = backend.get_item_details(item_id, budget=call_budget)
+            except Exception as exc:
+                logging.getLogger("buscai.ui").warning("rag_details_error: %s", type(exc).__name__)
+        enriched = details.items[item_id]
+    if enriched is None:
+        return local.model_copy(update={"answer": f"{local.answer} Não foi possível obter a ficha completa nesta busca."})
+    return answer_product_question_deterministic(
+        question, build_product_rag_context(group_or_offer, enriched_candidate=enriched)
     )
 
 
 def compare_products_gateway(group_a: Any, group_b: Any) -> str:
     """Compara dois produtos recomendados lado a lado."""
     return compare_product_groups(group_a, group_b)
+
+
+def _tool_reply(
+    decision: ToolRoutingDecision,
+    active: Sequence[Any],
+    *,
+    mode: GatewayMode,
+    label: str,
+    env: Mapping[str, str],
+    details: ResultDetails | None,
+    call_budget: RequestCallBudget | None,
+    on_step: StepProgressCallback | None,
+    strict: bool,
+) -> AgentReply | None:
+    if decision.action == "buscar_catalogo":
+        return None
+    if decision.action == "clarify":
+        return AgentReply("clarification", decision.clarification_text, mode=mode, mode_label=label, tool_used="clarify")
+    first = resolve_product_reference(decision.ref_a, active)
+    if decision.action == "comparar_produtos":
+        second = resolve_product_reference(decision.ref_b, active)
+        if decision.ref_a is None or decision.ref_b is None or first is None or second is None:
+            return AgentReply("clarification", "Quais dois itens da lista atual você quer comparar?", mode=mode, mode_label=label)
+        if first is second or (getattr(first, "product_group_id", None) is not None
+                              and first.product_group_id == getattr(second, "product_group_id", None)):
+            return AgentReply(
+                "clarification" if strict else "tool_answer", "Você indicou o mesmo produto. Quais dois itens diferentes quer comparar?",
+                mode=mode, mode_label=label, tool_used=decision.action,
+            )
+        answer = compare_product_groups(first, second)
+    else:
+        if first is None:
+            return AgentReply("clarification", "Qual item da lista atual você quer consultar? Indique o número exibido.", mode=mode, mode_label=label)
+        answer = ask_product_rag_gateway(
+            decision.question or "", first, mode_override=mode, environ=env,
+            on_step=on_step, details=details, call_budget=call_budget,
+        ).answer
+    return AgentReply("tool_answer", answer, mode=mode, mode_label=label, tool_used=decision.action)
+
+
+def _prepare_criteria_history(
+    facts: dict[str, Fact], history: Sequence[HistoryTurn], current: HistoryTurn, settings: Settings,
+    *, mode: GatewayMode,
+) -> list[ChatHistoryMessage] | None:
+    """Try whole authentic blocks, then check their identities after packing and sanitization."""
+    def compatible_turn(turn: HistoryTurn) -> bool:
+        observed = {item.key: item for item in read_criteria(turn.text)}
+        if "brand:*" in observed and "brand:*" not in facts and any(
+            key.startswith("brand:") and fact.criterion.kind in {"requirement", "preference"} and fact.turn > turn.turn
+            for key, fact in facts.items()
+        ):
+            observed.pop("brand:*")
+        if any(key not in facts or item != facts[key].criterion for key, item in observed.items()):
+            return False
+        for key, fact in facts.items():
+            if key in observed or not key.startswith("brand:") or fact.criterion.kind not in {"waiver", "exclusion"}:
+                continue
+            brand = fact.criterion.value
+            if mentions_brand(turn.text, brand if isinstance(brand, str) else None):
+                return False
+        return True
+
+    compatible = [turn for turn in history if compatible_turn(turn)]
+    raw = []
+    for turn in compatible:
+        raw.append({"role": "user", "content": turn.text})
+        if turn.summary:
+            raw.append({"role": "assistant", "content": turn.summary})
+    packed = _pack_history(raw, settings)
+    packed_users = [item.content for item in packed if item.role == "user"]
+    retained = compatible[len(compatible) - len(packed_users):]
+    sanitized_users = [
+        item["content"] for item in sanitize_conversation_history(packed, current.text) if item["role"] == "user"
+    ]
+    available = {
+        turn.turn for turn, text in zip(retained, packed_users, strict=True)
+        if text == turn.text and text in sanitized_users
+    } | {current.turn}
+
+    price_kinds = {
+        facts[key].criterion.kind for key in ("ceiling", "floor")
+        if key in facts and isinstance(facts[key].criterion.value, Decimal)
+    }
+    if price_kinds == {"preference", "requirement"}:
+        return None  # The planner has one strictness flag for the entire range.
+
+    for key, fact in facts.items():
+        criterion = fact.criterion
+        if key in {"ambiguous", "unsupported"}:
+            return None
+        if key == "profile" and criterion.kind != "waiver":
+            continue
+        if key == "ceiling" and criterion.kind == "requirement" and criterion.inclusive:
+            continue  # Carried by the existing typed field.
+        if mode == "api" and criterion.kind == "waiver":
+            # It is a guard against replaying the obsolete source, not an active constraint.
+            continue
+        if key == "ceiling" and criterion.kind == "waiver" and fact.control:
+            return None
+        if not fact.control and fact.turn not in available:
+            return None
+    return packed
+
+
+def _state_turn(
+    state: ChatState, message: str, *, turn_id: int | None, active: Sequence[Any],
+    result_generation: int | None, budget: Decimal | None, budget_changed: bool,
+    profile: str | None, profile_changed: bool, settings: Settings,
+    mode: GatewayMode, label: str, env: Mapping[str, str], limit: int,
+    http_client: httpx.Client | None, genai_client: Any, on_step: StepProgressCallback | None,
+    call_budget: RequestCallBudget | None,
+) -> AgentReply:
+    def reply(kind: ReplyKind, message: str | None = None) -> AgentReply:
+        return AgentReply(kind, message, mode=mode, mode_label=label)
+
+    with state.lock:
+        turn = state.latest_turn + 1 if turn_id is None else turn_id
+        if turn <= state.latest_turn:
+            return reply("ignored")
+        state.latest_turn = turn
+        state.change_mode(mode)
+        current = HistoryTurn(turn, message)
+        eligible = active if state.references_valid and result_generation == state.generation else ()
+        details = state.details
+        if re.search(r"\bqual(?: deles| dos dois)? (?:e )?(?:[oa] )?mais leve\b", normalize(message)):
+            answer = answer_lightest_product(message, eligible) if eligible else None
+            if answer is None:
+                return reply("clarification", "Quais itens da lista atual você quer comparar pelo peso?")
+            output = AgentReply(
+                "tool_answer", answer, mode=mode, mode_label=label,
+                tool_used="comparar_produtos",
+            )
+            state.history = (*state.history, replace(current, summary=output.history_summary))
+            return output
+        decision = route_turn_deterministic(message, eligible)
+
+        if decision.action == "buscar_catalogo":
+            action = transition(
+                state, message, turn, budget=budget, budget_changed=budget_changed,
+                profile=profile, profile_changed=profile_changed,
+            )
+            history = state.history
+            if not action.commit:
+                return reply("clarification", action.text)
+            if action.action in ("clarify", "update"):
+                if action.scope_changed:
+                    state.invalidate_references()
+                    state.results_stale = state.completed is not None
+                output = reply("clarification" if action.action == "clarify" else "updated", action.text)
+                state.facts = action.facts
+                state.history = (*history, replace(current, summary=output.history_summary))
+                state.pending = PendingSearch(action.facts, action.reason) if action.reason else None
+                return output
+            completed = state.completed.facts if state.completed and not action.scope_changed else {}
+            unconfirmed = [
+                str(fact.criterion.value) for key, fact in action.facts.items()
+                if fact.turn != turn and key not in {"category", "use", "profile"}
+                and fact.criterion.kind != "waiver"
+                and not (key == "ceiling" and fact.criterion.kind == "requirement" and fact.criterion.inclusive)
+                and fact != completed.get(key)
+            ]
+            if mode == "api" and unconfirmed:
+                return reply(
+                    "clarification",
+                    "Inclua no pedido atual os critérios novos que quer aplicar: " + ", ".join(unconfirmed) + ".",
+                )
+            packed = _prepare_criteria_history(action.facts, history, current, settings, mode=mode)
+            if packed is None:
+                output = reply(
+                    "clarification",
+                    "Reúna na mesma mensagem o produto e os requisitos, exclusões e dispensas que ainda valem. "
+                    "Assim posso confirmar quais critérios entram na busca.",
+                )
+                if not action.scope_changed:
+                    state.facts = action.facts
+                    state.history = (*history, replace(current, summary=output.history_summary))
+                    state.pending = PendingSearch(action.facts, "restate")
+                return output
+            if action.scope_changed:
+                state.invalidate_references()
+                state.results_stale = state.completed is not None
+        else:
+            action = None
+            packed = None
+
+    if action is None:
+        local_output = _tool_reply(
+            decision, eligible, mode=mode, label=label, env=env, details=details,
+            call_budget=call_budget, on_step=on_step, strict=True,
+        )
+        with state.lock:
+            if turn != state.latest_turn or state.mode != mode:
+                return reply("ignored")
+            if local_output and local_output.kind == "tool_answer":
+                state.history = (*state.history, replace(current, summary=local_output.history_summary))
+            return local_output or reply("clarification")
+
+    assert packed is not None
+    ceiling = criterion_value(action.facts, "ceiling")
+    selected_profile = criterion_value(action.facts, "profile")
+    typed_ceiling = (
+        ceiling if isinstance(ceiling, Decimal)
+        and action.facts["ceiling"].criterion.inclusive
+        and action.facts["ceiling"].criterion.kind == "requirement"
+        and (mode != "api" or budget_changed or action.facts["ceiling"].turn != turn)
+        else None
+    )
+    output = _search_reply(
+        message, packed,
+        budget_brl=typed_ceiling,
+        profile_id=selected_profile if isinstance(selected_profile, str) else None,
+        limit=limit, settings=settings, mode=mode, mode_label=label, env=env,
+        http_client=http_client, genai_client=genai_client, on_step=on_step,
+    )
+    with state.lock:
+        if turn != state.latest_turn or state.mode != mode:
+            return reply("ignored")
+        if output.kind == "error":
+            state.pending = PendingSearch(action.facts, "retry")
+            if state.completed and state.references_valid:
+                state.invalidate_references()
+                state.results_stale = True
+            return output
+        state.facts = action.facts
+        state.history = (*history, replace(current, summary=output.history_summary))
+        if output.kind == "clarification":
+            state.pending = PendingSearch(action.facts, "executor")
+        elif output.kind in ("results", "no_results"):
+            state.pending = None
+            state.invalidate_references()
+            response = output.payload.search_results if output.payload else None
+            state.completed = CompletedSearch(turn, action.facts, output.kind == "results", response.profile_id if response else None)
+            state.references_valid = output.kind == "results"
+            state.results_stale = False
+        return output
 
 
 def ask_agent(
@@ -859,6 +1137,13 @@ def ask_agent(
     http_client: httpx.Client | None = None,
     genai_client: Any | None = None,
     on_step: StepProgressCallback | None = None,
+    state: ChatState | None = None,
+    turn_id: int | None = None,
+    result_generation: int | None = None,
+    budget_changed: bool = False,
+    profile_changed: bool = False,
+    call_budget: RequestCallBudget | None = None,
+
 ) -> AgentReply:
     """Executa um turno do Agente Orquestrador (Function Calling: buscar, comparar ou FAQ RAG)."""
     env = _load_effective_environ(environ)
@@ -891,92 +1176,61 @@ def ask_agent(
             mode_label=mode_label,
         )
 
+    active = tuple(active_products or ())
+    if state is not None:
+        return _state_turn(
+            state, message, turn_id=turn_id, active=active, result_generation=result_generation,
+            budget=budget_brl, budget_changed=budget_changed, profile=profile_id, profile_changed=profile_changed,
+            settings=settings, mode=mode, label=mode_label, env=env, limit=limit,
+            http_client=http_client, genai_client=genai_client, on_step=on_step, call_budget=call_budget,
+        )
+
     validated_history = _pack_history(raw_history, settings)
-
-    # Roteamento inteligente do Agente (Function Calling nativo no modo real + determinístico no Demo)
-    active_list = list(active_products or ())
-    gemini_key = (
-        settings.gemini_api_key.get_secret_value()
-        if mode == "direct" and settings.is_gemini_configured and settings.gemini_api_key
-        else None
+    decision = route_turn_deterministic(message, active)
+    if mode == "direct" and decision.action == "buscar_catalogo" and active:
+        try:
+            ensure_tracing_disabled(env)
+            ensure_tracing_disabled()
+        except TracingPolicyViolationError:
+            return _tracing_reply(mode, mode_label)
+        decision = route_turn_with_function_calling(
+            message, active, gemini_api_key=_gemini_key(settings),
+            gemini_model=settings.gemini_model, genai_client=genai_client,
+        )
+    local = _tool_reply(
+        decision, active, mode=mode, label=mode_label, env=env, details=None,
+        call_budget=None, on_step=on_step, strict=False,
     )
-    if mode in ("direct", "api"):
+    if local is not None:
+        return local
+    return _search_reply(
+        message, validated_history, budget_brl=budget_brl, profile_id=profile_id,
+        limit=limit, settings=settings, mode=mode, mode_label=mode_label, env=env,
+        http_client=http_client, genai_client=genai_client, on_step=on_step,
+    )
+
+
+def _gemini_key(settings: Settings) -> str | None:
+    if settings.is_gemini_configured and settings.gemini_api_key:
+        return settings.gemini_api_key.get_secret_value()
+    return None
+
+
+def _tracing_reply(mode: GatewayMode, label: str) -> AgentReply:
+    return AgentReply(
+        "error", "Execução bloqueada: desative variáveis externas de tracing (LANGSMITH/LANGCHAIN) no ambiente.",
+        mode=mode, mode_label=label,
+    )
+
+
+def _search_reply(
+    message: str, validated_history: list[ChatHistoryMessage], *,
+    budget_brl: Decimal | None, profile_id: str | None, limit: int,
+    settings: Settings, mode: GatewayMode, mode_label: str, env: Mapping[str, str],
+    http_client: httpx.Client | None, genai_client: Any, on_step: StepProgressCallback | None,
+) -> AgentReply:
+    if mode != "demo":
         _notify_step(on_step, "prepare_intent_and_plan", "Interpretando seu pedido e critérios técnicos")
-    decision = route_turn_with_function_calling(
-        message,
-        active_list,
-        gemini_api_key=gemini_key,
-        gemini_model=settings.gemini_model,
-        genai_client=genai_client,
-    )
-
-    if decision.action == "clarify" and not validated_history and not active_list:
-        return AgentReply(
-            kind="clarification",
-            text=decision.clarification_text or "Que tipo de produto você procura e até quanto pretende gastar?",
-            mode=mode,
-            mode_label=mode_label,
-            tool_used="clarify",
-        )
-
-    if decision.action == "comparar_produtos" and active_list:
-        if len(active_list) == 1:
-            only_title = getattr(active_list[0], "canonical_title", "o produto atual")
-            return AgentReply(
-                kind="tool_answer",
-                text=(
-                    f"Só há 1 produto recomendado na lista atual ({only_title}), "
-                    "então ainda não há um segundo item diferente para comparar lado a lado."
-                ),
-                mode=mode,
-                mode_label=mode_label,
-                tool_used="comparar_produtos",
-            )
-        grp_a = resolve_product_reference(decision.ref_a, active_list) or active_list[0]
-        grp_b = resolve_product_reference(decision.ref_b, active_list) or active_list[1]
-        same_id = (
-            grp_a is grp_b
-            or getattr(grp_a, "product_group_id", object()) == getattr(grp_b, "product_group_id", object())
-        )
-        if same_id:
-            dup_title = getattr(grp_a, "canonical_title", "este produto")
-            return AgentReply(
-                kind="tool_answer",
-                text=(
-                    f"Você selecionou o mesmo produto nas duas opções ({dup_title}). "
-                    "Escolha dois itens diferentes da lista (ex.: #1 e #2) para ver as diferenças lado a lado!"
-                ),
-                mode=mode,
-                mode_label=mode_label,
-                tool_used="comparar_produtos",
-            )
-        cmp_text = compare_product_groups(grp_a, grp_b)
-        return AgentReply(
-            kind="tool_answer",
-            text=cmp_text,
-            mode=mode,
-            mode_label=mode_label,
-            tool_used="comparar_produtos",
-        )
-
-    if decision.action == "consultar_ficha_produto" and active_list:
-        target_grp = resolve_product_reference(decision.ref_a, active_list) or active_list[0]
-        qa_res = ask_product_rag_gateway(
-            decision.question or message,
-            target_grp,
-            mode_override=mode_override,
-            environ=env,
-            genai_client=genai_client,
-            on_step=on_step,
-        )
-        return AgentReply(
-            kind="tool_answer",
-            text=qa_res.answer,
-            mode=mode,
-            mode_label=mode_label,
-            tool_used="consultar_ficha_produto",
-        )
-
     safe_limit = min(max(1, limit), settings.search_max_limit)
     try:
         chat_request = ChatRequest(
@@ -1007,6 +1261,11 @@ def ask_agent(
         )
 
     if mode == "direct":
+        try:
+            ensure_tracing_disabled(env)
+            ensure_tracing_disabled()
+        except TracingPolicyViolationError:
+            return _tracing_reply(mode, mode_label)
         if not (settings.is_gemini_configured and settings.is_ebay_configured):
             missing: list[str] = []
             if not settings.is_gemini_configured:
@@ -1035,10 +1294,14 @@ def ask_agent(
                 and base_reply.payload.search_results is not None
             ):
                 _notify_step(on_step, "explain_results", "Preparando parecer sincero sobre as melhores opções")
+                try:
+                    ensure_tracing_disabled()
+                except TracingPolicyViolationError:
+                    return base_reply
                 llm_note = generate_grounded_ranking_summary(
                     chat_request.message,
                     base_reply.payload.search_results.products,
-                    gemini_api_key=gemini_key,
+                    gemini_api_key=_gemini_key(settings),
                     gemini_model=settings.gemini_model,
                     genai_client=genai_client,
                 )
@@ -1073,18 +1336,6 @@ def ask_agent(
         mode_label=mode_label,
         on_step=on_step,
     )
-    ai_note: str | None = None
-    if (
-        genai_client is not None
-        and demo_reply.kind == "results"
-        and demo_reply.payload is not None
-        and demo_reply.payload.search_results is not None
-    ):
-        ai_note = generate_grounded_ranking_summary(
-            chat_request.message,
-            demo_reply.payload.search_results.products,
-            genai_client=genai_client,
-        )
     return AgentReply(
         kind=demo_reply.kind,
         text=demo_reply.text,
@@ -1092,5 +1343,4 @@ def ask_agent(
         mode=demo_reply.mode,
         mode_label=demo_reply.mode_label,
         tool_used="clarify" if demo_reply.kind == "clarification" else "buscar_catalogo",
-        ai_summary=ai_note,
     )

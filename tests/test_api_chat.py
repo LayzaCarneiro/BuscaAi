@@ -432,14 +432,14 @@ def test_streamlit_search_and_comparison_keep_long_display_out_of_api_history(mo
                 assert token not in history_json
 
             extractor.mode = "llm_error"
-            prior = list(at.session_state["search_history"])
+            prior = at.session_state["chat_state"].history
             send("Notebook com tela OLED")
-            assert at.session_state["search_history"] == prior
+            assert at.session_state["chat_state"].history == prior
             assert at.session_state["messages"][-1]["role"] == "agent"
             assert at.session_state["messages"][-1]["text"]
             extractor.mode = "compare"
             send("Notebook sem tela OLED")
-            assert requests[-1]["conversation_history"] == prior
+            assert requests[-1]["conversation_history"] == requests[-2]["conversation_history"]
             assert len(requests) == 5
 
         for display in (search_text, comparison):

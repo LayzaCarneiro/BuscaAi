@@ -22,6 +22,7 @@ from buscai.search.quota import QuotaGuard, RequestCallBudget
 from buscai.semantic.embeddings import DeterministicStubEmbeddingProvider, EmbeddingService
 from buscai.semantic.pipeline import SemanticSearchProcessor
 from buscai.validation.pipeline import ValidationPipeline
+from userintent.chat_criteria import apply_explicit_chat_criteria
 from userintent.schema import PriceConstraint, UserIntent
 
 _CATEGORY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -224,7 +225,7 @@ class DemoIntentExtractor:
         if open_query_en is None:
             open_query_en = translate_open_category_en(detected_category)
 
-        return UserIntent(
+        intent = UserIntent(
             category=detected_category,
             price=price_constraint,
             brands=brands,
@@ -236,6 +237,9 @@ class DemoIntentExtractor:
             query=combined[:300],
             search_query_en=open_query_en,
         )
+        if conversation_history is None:
+            return intent
+        return apply_explicit_chat_criteria(intent, user_text, conversation_history)
 
 
 def _demo_catalog() -> dict[str, tuple[Candidate, ...]]:

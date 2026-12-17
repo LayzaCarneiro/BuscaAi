@@ -20,6 +20,7 @@ from google.genai import types
 from pydantic import BaseModel, ConfigDict
 
 from buscai.advisor.rag_qa import build_product_rag_context
+from userintent.chat_criteria import brand_mentions, read_criteria
 
 ORCHESTRATOR_TOOL_PROMPT = """
 Você é o Agente Orquestrador de Compras do BuscaAI.
@@ -81,39 +82,83 @@ def resolve_product_reference(ref: str | None, groups: Sequence[Any]) -> Any | N
     if not groups:
         return None
     if not ref or not ref.strip():
-        return groups[0]
+        return groups[0] if len(groups) == 1 else None
 
     r_norm = _norm(ref)
-    num_match = re.search(r"#?\b([1-9]\d?)\b", r_norm)
+    num_match = re.fullmatch(r"(?:item |opcao |produto )?#?(\d+)", r_norm)
     if num_match:
         idx = int(num_match.group(1)) - 1
-        if 0 <= idx < len(groups):
-            return groups[idx]
+        return groups[idx] if 0 <= idx < len(groups) else None
+    if ordinal := re.fullmatch(r"(?:o |a )?(primeir|segund|terceir|quart|quint|ultim)[oa]", r_norm):
+        idx = _ORDINAL.get(ordinal[1], len(groups)) - 1
+        return groups[idx] if idx < len(groups) else None
 
-    ordinals = {
-        "primeir": 0,
-        "top 1": 0,
-        "lider": 0,
-        "segund": 1,
-        "terceir": 2,
-        "quart": 3,
-        "quint": 4,
-        "ultim": len(groups) - 1,
-    }
-    for prefix, pos in ordinals.items():
-        if prefix in r_norm and 0 <= pos < len(groups):
-            return groups[pos]
+    tokens = set(re.findall(r"[a-z0-9]+", r_norm)) - {"o", "a", "item", "opcao", "produto", "modelo"}
+    matches = [
+        group for group in groups if tokens and tokens <= set(re.findall(
+            r"[a-z0-9]+", _norm(str(getattr(group, "canonical_title", "")))
+        ))
+    ]
+    return matches[0] if len(matches) == 1 else None
 
-    best_group = None
-    best_hits = 0
-    tokens = [t for t in re.findall(r"[a-z0-9]{2,}", r_norm) if t not in {"item", "opcao", "produto", "modelo"}]
-    for grp in groups:
-        title_norm = _norm(str(getattr(grp, "canonical_title", "")))
-        hits = sum(1 for tok in tokens if tok in title_norm)
-        if hits > best_hits:
-            best_hits = hits
-            best_group = grp
-    return best_group
+
+_POSITION = re.compile(
+    r"#\s*(\d+)|\b(?:item|produto|opcao|top)\s+(\d+)\b|"
+    r"\b(primeir[oa]|segund[oa]|terceir[oa]|quart[oa]|quint[oa]|ultim[oa])\b"
+)
+_ORDINAL = {"primeir": 1, "segund": 2, "terceir": 3, "quart": 4, "quint": 5}
+
+
+def _references(message: str, groups: Sequence[Any]) -> list[str]:
+    positions = list(_POSITION.finditer(message))
+    refs = {m.start(): f"#{m[1] or m[2] or _ORDINAL.get(m[3][:-1], len(groups))}" for m in positions}
+    titles = {_norm(str(getattr(group, "canonical_title", ""))) for group in groups} - {""}
+    names = {title.split()[0] for title in titles if len(title.split()[0]) >= 2}
+    brands = brand_mentions(message) if groups else ()
+    matches = sorted({*titles, *names, *brands}, key=lambda name: (-len(name), name))
+    if matches:
+        pattern = r"\b(?:" + "|".join(map(re.escape, matches)) + r")\b"
+        for name in re.finditer(pattern, message):
+            adjacent = next((
+                m for m in positions if m.end() <= name.start()
+                and re.fullmatch(r"\s*(?:(?:da|do|de)\s+)?", message[m.end():name.start()])
+            ), None)
+            if adjacent is None:
+                refs[name.start()] = name.group()
+                continue
+            target = resolve_product_reference(refs[adjacent.start()], groups)
+            title = _norm(str(getattr(target, "canonical_title", "")))
+            if not re.search(r"\b" + re.escape(name.group()) + r"\b", title):
+                refs[adjacent.start()] = "#0"
+    return [ref for _, ref in sorted(refs.items())]
+
+
+def answer_lightest_product(question: str, groups: Sequence[Any]) -> str | None:
+    refs = _references(_norm(question), groups)
+    if refs:
+        targets = [resolve_product_reference(ref, groups) for ref in refs]
+        if any(target is None for target in targets) or len({id(target) for target in targets}) < 2:
+            return None
+        groups = targets
+    elif "dos dois" in _norm(question) and len(groups) != 2:
+        return None
+    weights: list[tuple[Decimal, str, str]] = []
+    for group in groups:
+        context = build_product_rag_context(group)
+        values = {
+            (Decimal(match[1].replace(",", ".")) * (1000 if match[2] == "kg" else 1), match[0])
+            for key, aspects in context.aspects.items() if _norm(key) in {"weight", "item weight", "peso", "peso do produto"}
+            for aspect in aspects if (match := re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*(kg|g)\s*", _norm(aspect)))
+        }
+        if len(values) != 1:
+            return None
+        grams, original = values.pop()
+        weights.append((grams, context.title, original.strip()))
+    if len(weights) < 2:
+        return None
+    lightest = min(weight for weight, _, _ in weights)
+    tied = [f"{title} ({original})" for weight, title, original in weights if weight == lightest]
+    return "Menor peso informado na ficha: " + ", ".join(tied) + "."
 
 
 def compare_product_groups(group_a: Any, group_b: Any) -> str:
@@ -241,75 +286,35 @@ def route_turn_deterministic(message: str, active_groups: Sequence[Any]) -> Tool
             used_llm_tool_call=False,
         )
 
-    if active_groups and _COMPARE_RE.search(clean):
-        if len(active_groups) == 1:
-            return ToolRoutingDecision(
-                action="comparar_produtos",
-                ref_a="#1",
-                ref_b="#1",
-                used_llm_tool_call=False,
-            )
-        nums = re.findall(r"#?\b([1-9])\b", norm_msg)
-        if len(nums) >= 2:
-            return ToolRoutingDecision(
-                action="comparar_produtos",
-                ref_a=f"#{nums[0]}",
-                ref_b=f"#{nums[1]}",
-                used_llm_tool_call=False,
-            )
-        # Tenta localizar marcas/títulos mencionados (incluindo repetição da mesma marca, ex.: "Lenovo com Lenovo")
-        matched_indices: list[int] = []
-        repeated_same_idx: int | None = None
-        for idx, grp in enumerate(active_groups):
-            t_norm = _norm(str(getattr(grp, "canonical_title", "")))
-            brand_tok = t_norm.split()[0] if t_norm else ""
-            if brand_tok and len(brand_tok) >= 2 and brand_tok in norm_msg:
-                if len(re.findall(rf"\b{re.escape(brand_tok)}\b", norm_msg)) >= 2:
-                    repeated_same_idx = idx
-                if idx not in matched_indices:
-                    matched_indices.append(idx)
-        if len(matched_indices) >= 2:
-            return ToolRoutingDecision(
-                action="comparar_produtos",
-                ref_a=f"#{matched_indices[0] + 1}",
-                ref_b=f"#{matched_indices[1] + 1}",
-                used_llm_tool_call=False,
-            )
-        if repeated_same_idx is not None and len(matched_indices) == 1:
-            return ToolRoutingDecision(
-                action="comparar_produtos",
-                ref_a=f"#{repeated_same_idx + 1}",
-                ref_b=f"#{repeated_same_idx + 1}",
-                used_llm_tool_call=False,
-            )
+    if _COMPARE_RE.search(clean):
+        refs = _references(norm_msg, active_groups)
+        if not refs and (positions := re.search(r"\b(\d+)\s+(?:e|com)\s+(\d+)\b", norm_msg)):
+            refs = [f"#{positions[1]}", f"#{positions[2]}"]
+        if re.search(r"\b(?:os )?(?:dois|2) primeiros\b", norm_msg) and refs in ([], ["#1"]):
+            refs = ["#1", "#2"]
+        if not refs and len(active_groups) == 2 and re.search(r"\b(?:os dois|ambos)\b", norm_msg):
+            refs = ["#1", "#2"]
         return ToolRoutingDecision(
             action="comparar_produtos",
-            ref_a="#1",
-            ref_b="#2",
-            used_llm_tool_call=False,
+            ref_a=refs[0] if len(refs) == 2 else None,
+            ref_b=refs[1] if len(refs) == 2 else None,
         )
 
-    if active_groups and _ITEM_QA_RE.search(clean):
-        target_ref = "#1"
-        num_match = re.search(r"(?:op[çc][aã]o\s*|#)([1-9])\b", norm_msg)
-        if num_match:
-            target_ref = f"#{num_match.group(1)}"
-        elif "segund" in norm_msg and len(active_groups) >= 2:
-            target_ref = "#2"
-        elif "terceir" in norm_msg and len(active_groups) >= 3:
-            target_ref = "#3"
-        else:
-            for idx, grp in enumerate(active_groups):
-                t_norm = _norm(str(getattr(grp, "canonical_title", "")))
-                brand_tok = t_norm.split()[0] if t_norm else ""
-                if brand_tok and len(brand_tok) >= 3 and brand_tok in norm_msg:
-                    target_ref = f"#{idx + 1}"
-                    break
+    criteria = read_criteria(clean)
+    if any(item.key == "category" for item in criteria) and not _POSITION.search(norm_msg) and (
+        any(item.key in {"ceiling", "floor"} for item in criteria)
+        or re.match(r"^(?:qual|tem) (?:um |uma )?", norm_msg)
+        and not re.search(r"\b(?:esse|este|essa|esta|entrega|frete|garantia|upgrade|bateria|thunderbolt)\b", norm_msg)
+    ):
+        return ToolRoutingDecision(action="buscar_catalogo", search_query=clean)
+    refs = _references(norm_msg, active_groups)
+    if _ITEM_QA_RE.search(clean) or (("?" in clean or re.match(r"^(?:qual|quanto|como|tem)\b", norm_msg)) and (
+        refs or re.search(r"\b(?:este|esse|esta|essa|item|anuncio|vendedor|garantia|frete)\b", norm_msg)
+    )):
         return ToolRoutingDecision(
             action="consultar_ficha_produto",
-            ref_a=target_ref,
+            ref_a=refs[0] if len(refs) == 1 else ("#0" if refs else None),
             question=clean,
-            used_llm_tool_call=False,
         )
 
     return ToolRoutingDecision(
@@ -368,14 +373,14 @@ def route_turn_with_function_calling(
             if fn_name == "comparar_produtos" and len(active_groups) >= 2:
                 return ToolRoutingDecision(
                     action="comparar_produtos",
-                    ref_a=str(args.get("referencia_a") or "#1"),
-                    ref_b=str(args.get("referencia_b") or "#2"),
+                    ref_a=str(args["referencia_a"]) if args.get("referencia_a") else None,
+                    ref_b=str(args["referencia_b"]) if args.get("referencia_b") else None,
                     used_llm_tool_call=True,
                 )
             if fn_name == "consultar_ficha_produto" and active_groups:
                 return ToolRoutingDecision(
                     action="consultar_ficha_produto",
-                    ref_a=str(args.get("referencia_produto") or "#1"),
+                    ref_a=str(args["referencia_produto"]) if args.get("referencia_produto") else None,
                     question=str(args.get("pergunta_tecnica") or message.strip()),
                     used_llm_tool_call=True,
                 )

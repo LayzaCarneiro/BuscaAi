@@ -225,7 +225,7 @@ def test_gateway_validates_normalized_current_message_before_routing(
         forwarded.append(request)
         return gateway.AgentReply(kind="no_results")
 
-    monkeypatch.setattr(gateway, "route_turn_with_function_calling", route)
+    monkeypatch.setattr(gateway, "route_turn_deterministic", route)
     monkeypatch.setattr(gateway, "_call_http_api", execute)
     monkeypatch.setattr(gateway, "_run_orchestrator_turn", lambda _, __, request, **kw: execute(request, **kw))
     monkeypatch.setattr(gateway, "build_demo_orchestrator", lambda **_: (None, None))
@@ -463,6 +463,10 @@ def test_streamlit_apptest_navigation_search_and_results(monkeypatch: pytest.Mon
     filtered_html = "\n".join(m.value for m in at.markdown)
     assert "Lenovo IdeaPad Slim 5" in filtered_html
     assert "Mostrando 1–1 de 1" in filtered_html
+    next(ti for ti in at.text_input if ti.label == "Mensagem").set_value("Compare #1 e #2")
+    next(btn for btn in at.button if btn.label == "Enviar").click()
+    at.run()
+    assert "Quais dois itens da lista atual" in at.session_state["messages"][-1]["text"]
 
     # Limpar remove o filtro imediatamente no primeiro clique
     clear_btns_now = [btn for btn in at.button if btn.label == "Limpar"]
@@ -472,6 +476,28 @@ def test_streamlit_apptest_navigation_search_and_results(monkeypatch: pytest.Mon
     assert at.session_state["filters"] == {"min": None, "max": None}
     unfiltered_after = "\n".join(m.value for m in at.markdown)
     assert "Mostrando 1–1 de 1" not in unfiltered_after
+
+    for selected, expected in (("study", "study"), ("auto", None)):
+        at.session_state["sel_perfil_lateral"] = {"value": selected}
+        next(ti for ti in at.text_input if ti.label == "Mensagem").set_value("Apenas ajuste o perfil")
+        next(btn for btn in at.button if btn.label == "Enviar").click()
+        at.run()
+        assert not at.exception
+        assert at.session_state["chat_state"].facts["profile"].criterion.value == expected
+
+    next(ti for ti in at.text_input if ti.label == "Mensagem").set_value("Busque notebook 16GB RAM até 100 para estudos")
+    next(btn for btn in at.button if btn.label == "Enviar").click()
+    at.run()
+    assert not at.exception
+    assert at.session_state["search_result"] is None
+    assert not at.session_state["chat_state"].references_valid
+
+    at.session_state["mode_override"] = "api"
+    at.run()
+    assert not at.exception
+    assert at.session_state["chat_state"].mode == "api"
+    assert not at.session_state["chat_state"].history
+    assert at.session_state["selected_profile"] == "auto"
 
 
 def test_retro_html_selector_uses_only_project_palette_and_safe_dom() -> None:
