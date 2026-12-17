@@ -14,6 +14,7 @@ from buscai.api.schemas import (
     ChatResponse,
     SearchResponseSchema,
     build_search_response,
+    normalize_chat_text,
 )
 from buscai.config import Settings
 from buscai.orchestration.state import ExecutionStatus, OrchestrationResult
@@ -33,6 +34,22 @@ _ASSISTANT_LISTING_SEGMENT_PATTERN = re.compile(
 )
 _LIST_ITEM_PREFIX_PATTERN = re.compile(r"^\s*(?:#\d+|[-*•]|\d+[.)])\s+")
 _SENTENCE_SPLIT_PATTERN = re.compile(r"(?<=[\n.!?])\s+")
+
+# Cada resumo cabe no menor CHAT_MAX_MESSAGE_CHARS aceito por Settings (50).
+# A chave vem do status da busca ou da ação local, nunca de texto de exibição.
+_TURN_SUMMARIES = {
+    "clarification_needed": "Foram solicitados mais critérios para a busca.",
+    "ok": "Busca concluída com resultados.",
+    "all_rejected": "Nenhuma opção atendeu aos critérios obrigatórios.",
+    "no_results": "A busca não encontrou candidatos.",
+    "comparar_produtos": "Foi solicitada uma comparação.",
+    "consultar_ficha_produto": "Foi solicitada uma consulta técnica.",
+}
+SAFE_ASSISTANT_SUMMARIES = frozenset(_TURN_SUMMARIES.values())
+
+
+def summarize_chat_turn(status_or_action: str) -> str | None:
+    return _TURN_SUMMARIES.get(status_or_action)
 
 
 def validate_chat_limits(payload: ChatRequest, *, settings: Settings) -> int:
@@ -125,7 +142,7 @@ def validate_chat_limits(payload: ChatRequest, *, settings: Settings) -> int:
 def _strip_listing_tokens(text: str) -> str:
     cleaned = _URL_PATTERN.sub(" ", text)
     cleaned = _EBAY_ITEM_ID_PATTERN.sub(" ", cleaned)
-    return " ".join(cleaned.split())
+    return normalize_chat_text(cleaned)
 
 
 def _sanitize_assistant_turn(content: str) -> str | None:
@@ -155,7 +172,7 @@ def sanitize_conversation_history(
 ) -> tuple[dict[str, str], ...]:
     """Sanitiza histórico antes de encaminhar ao IntentExtractor sem duplicar a mensagem atual."""
     trimmed_history = list(history)
-    normalized_current = " ".join(current_message.strip().split()).casefold()
+    normalized_current = normalize_chat_text(current_message).casefold()
     if trimmed_history:
         last_turn = trimmed_history[-1]
         if last_turn.role == "user" and last_turn.content.casefold() == normalized_current:
@@ -271,7 +288,7 @@ def build_chat_response(
                 applied_budget_brl=applied_budget_brl,
                 clarification_needed=True,
                 relaxed=False,
-                assistant_turn_summary=question,
+                assistant_turn_summary=_TURN_SUMMARIES["clarification_needed"],
             ),
             warnings=[],
         )
@@ -286,12 +303,6 @@ def build_chat_response(
 
     if search_response.status == "ok":
         assistant_message = _build_success_message(search_response)
-        cat_label = detected_category or "solicitada"
-        prof_label = profile_id or "padrão"
-        turn_summary = (
-            f"Busca concluída na categoria {cat_label} com perfil {prof_label}. "
-            "Você pode ajustar orçamento, marca, perfil ou especificações."
-        )
     elif search_response.status == "all_rejected":
         relax_note = ""
         if search_response.relaxed and search_response.relaxations:
@@ -306,15 +317,11 @@ def build_chat_response(
             "não são relaxados automaticamente."
             f"{relax_note} Se desejar, você pode flexibilizar o orçamento ou alguma exigência."
         )
-        turn_summary = (
-            "Candidatos encontrados foram rejeitados pelos requisitos obrigatórios informados."
-        )
     else:
         assistant_message = (
             "Nenhum anúncio foi encontrado na eBay para os critérios informados nesta busca. "
             "Requisitos obrigatórios não foram relaxados. Tente ajustar os termos do produto ou ampliar o escopo."
         )
-        turn_summary = "Nenhum anúncio encontrado para os critérios atuais."
 
     return ChatResponse(
         status=search_response.status,
@@ -329,7 +336,7 @@ def build_chat_response(
             applied_budget_brl=applied_budget_brl,
             clarification_needed=False,
             relaxed=search_response.relaxed,
-            assistant_turn_summary=turn_summary,
+            assistant_turn_summary=_TURN_SUMMARIES[search_response.status],
         ),
         warnings=list(search_response.warnings),
     )

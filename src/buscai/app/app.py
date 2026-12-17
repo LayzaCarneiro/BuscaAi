@@ -28,9 +28,11 @@ from buscai.app.service.agent_gateway import (  # noqa: E402
     inspect_gateway_status,
     verify_admin_passcode,
 )
+from buscai.app.service.chat_state import ChatState, value as criterion_value  # noqa: E402
 from buscai.app.ui import components as c  # noqa: E402
 from buscai.app.ui.retro_select import retro_selectbox  # noqa: E402
 from buscai.app.ui.styles import GLOBAL_CSS  # noqa: E402
+from buscai.search.quota import RequestCallBudget  # noqa: E402
 
 PAGE_SIZE = 5
 ENTRY_PAGES = ("home", "como_funciona", "busca", "resultados")
@@ -97,8 +99,13 @@ def queue_user_message(message: str, *, profile_code: str | None = None) -> None
     clean_msg = message.strip()
     if not clean_msg:
         return
-    if profile_code is not None:
-        ss.selected_profile = profile_code
+    state = ss.chat_state
+    ss.pending_profile_changed = profile_code is not None and profile_code != ss.selected_profile
+    ss.pending_profile = profile_code if profile_code not in (None, "auto") else None
+    ss.turn_id += 1
+    sr = extract_search_response(ss.search_result)
+    ss.pending_products = tuple(ordered_products(sr)) if sr is not None and state.references_valid else ()
+    ss.pending_generation = state.generation
     ss.chat_error = None
     # Mantém a página unificada (não esconde resultados existentes ao enviar nova mensagem no chat!)
     target_page = "resultados" if ss.get("search_result") is not None else "busca"
@@ -127,10 +134,15 @@ def init_state() -> None:
         ss.last_url_page = valid_url_page
 
     ss.setdefault("messages", [])
-    ss.setdefault("llm_history", [])
+    # O estado desta sessão possui seu próprio histórico higienizado.
+    ss.pop("llm_history", None)
     ss.setdefault("awaiting_agent", False)
     ss.setdefault("pending_user_text", "")
     ss.setdefault("pending_budget", None)
+    ss.setdefault("pending_profile", None)
+    ss.setdefault("pending_profile_changed", False)
+    ss.setdefault("pending_products", ())
+    ss.setdefault("pending_generation", None)
     ss.setdefault("selected_profile", "auto")
     ss.setdefault("sort_by", "score")
     ss.setdefault("chat_error", None)
@@ -147,8 +159,14 @@ def init_state() -> None:
     ss.setdefault("rag_qa_result", None)
     ss.setdefault("cmp_result", None)
     ss.setdefault("last_executed_steps", [])
+    ss.setdefault("turn_id", 0)
 
     status = inspect_gateway_status(mode_override=ss.mode_override)
+    if "chat_state" not in ss:
+        ss.chat_state = ChatState(status.effective_mode, results_stale=ss.search_result is not None)
+        ss.awaiting_agent = False
+    elif ss.chat_state.mode != status.effective_mode:
+        reset_conversation()
     ss.mode_label = status.mode_label
 
     prefill_query = st.query_params.get("q", "").strip()
@@ -161,10 +179,17 @@ def reset_conversation() -> None:
     ss = st.session_state
     navigate_to("busca")
     ss.messages = []
-    ss.llm_history = []
+    ss.pop("search_history", None)
+    mode = inspect_gateway_status(mode_override=ss.mode_override).effective_mode
+    ss.chat_state = ChatState(mode)
     ss.awaiting_agent = False
     ss.pending_user_text = ""
     ss.pending_budget = None
+    ss.pending_profile = None
+    ss.pending_profile_changed = False
+    ss.pending_products = ()
+    ss.pending_generation = None
+    ss.selected_profile = "auto"
     ss.chat_error = None
     ss.search_result = None
     ss.last_user_query = None
@@ -396,15 +421,16 @@ def process_pending(*, chat_slot: Any | None = None) -> None:
         return
 
     user_msg = ss.pending_user_text or (ss.messages[-1]["text"] if ss.messages else "")
-    profile_arg = None if ss.selected_profile == "auto" else ss.selected_profile
-    current_sr = extract_search_response(ss.search_result)
-    active_prods = list(current_sr.products) if current_sr is not None else None
+    state = ss.chat_state
+    turn = ss.turn_id
 
     status_now = inspect_gateway_status(mode_override=ss.mode_override)
     is_live_mode = status_now.effective_mode in ("direct", "api")
     seen_steps: list[str] = []
 
     def _on_step(step_code: str, label: str) -> None:
+        if ss.chat_state is not state or ss.turn_id != turn:
+            return
         if not seen_steps or seen_steps[-1] != step_code:
             seen_steps.append(step_code)
         if is_live_mode and chat_slot is not None:
@@ -423,26 +449,29 @@ def process_pending(*, chat_slot: Any | None = None) -> None:
 
     reply = ask_agent(
         user_msg,
-        conversation_history=ss.llm_history,
         budget_brl=ss.pending_budget,
-        profile_id=profile_arg,
-        active_products=active_prods,
+        budget_changed=ss.pending_budget is not None,
+        profile_id=ss.pending_profile,
+        profile_changed=ss.pending_profile_changed,
+        active_products=ss.pending_products,
+        result_generation=ss.pending_generation,
+        state=state,
+        turn_id=turn,
+        call_budget=RequestCallBudget(max_search_calls=0, max_get_item_calls=1),
         mode_override=ss.mode_override,
         on_step=_on_step,
     )
+    if reply.kind == "ignored" or ss.chat_state is not state or ss.turn_id != turn:
+        return
     ss.last_executed_steps = list(seen_steps)
     ss.awaiting_agent = False
     ss.pending_user_text = ""
+    ss.pending_products = ()
     ss.mode_label = reply.mode_label
-
-    if user_msg:
-        ss.llm_history.append({"role": "user", "content": user_msg})
-    if reply.payload is not None and reply.payload.conversation_context is not None:
-        summary = reply.payload.conversation_context.assistant_turn_summary
-        if summary:
-            ss.llm_history.append({"role": "assistant", "content": summary})
-    elif reply.text:
-        ss.llm_history.append({"role": "assistant", "content": reply.text})
+    ss.selected_profile = criterion_value(state.facts, "profile") or "auto"
+    if not state.references_valid:
+        ss.rag_qa_result = None
+        ss.cmp_result = None
 
     if reply.kind == "results" and reply.payload is not None:
         ss.search_result = reply.payload
@@ -467,6 +496,11 @@ def process_pending(*, chat_slot: Any | None = None) -> None:
         )
         navigate_to("resultados")
     else:
+        if reply.kind == "no_results":
+            ss.search_result = None
+            ss.last_user_query = None
+            ss.ai_summary = None
+            navigate_to("busca")
         ss.messages.append(
             {
                 "role": "agent",
@@ -518,6 +552,11 @@ def apply_sorting(groups: list[Any], sort_key: str) -> list[Any]:
 
 def go_page(number: int) -> None:
     st.session_state.result_page = number
+
+
+def ordered_products(search_response: Any) -> list[Any]:
+    ss = st.session_state
+    return apply_sorting(apply_price_filter(list(search_response.products), ss.filters), ss.sort_by)
 
 
 def render_sort_and_price_toolbar() -> None:
@@ -691,6 +730,8 @@ def render_product_advisor_tools(visible_groups: list[Any]) -> None:
             rag_sent = r_col_btn.form_submit_button("Perguntar", use_container_width=True)
 
         if rag_sent and rag_q.strip():
+            state = ss.chat_state
+            generation = state.generation
             rag_live = inspect_gateway_status(mode_override=ss.mode_override).effective_mode in ("direct", "api")
             rag_slot = st.empty() if rag_live else None
             rag_seen: list[str] = []
@@ -709,15 +750,18 @@ def render_product_advisor_tools(visible_groups: list[Any]) -> None:
                 visible_groups[chosen_idx],
                 mode_override=ss.mode_override,
                 on_step=_on_rag_step,
+                details=state.details,
+                call_budget=RequestCallBudget(max_search_calls=0, max_get_item_calls=1),
             )
             if rag_slot is not None:
                 rag_slot.empty()
-            ss.rag_qa_result = {
-                "product_title": qa_res.product_title,
-                "question": qa_res.question,
-                "answer": qa_res.answer,
-                "grounded": qa_res.grounded_in_evidence,
-            }
+            if ss.chat_state is state and state.generation == generation:
+                ss.rag_qa_result = {
+                    "product_title": qa_res.product_title,
+                    "question": qa_res.question,
+                    "answer": qa_res.answer,
+                    "grounded": qa_res.grounded_in_evidence,
+                }
 
         if ss.rag_qa_result:
             md(
@@ -803,11 +847,13 @@ def render_workspace() -> None:
             applied_budget_brl=applied_budget,
         )
     with col_products:
+        if st.session_state.chat_state.results_stale:
+            st.info("Resultados da busca anterior. Os números ficam indisponíveis até uma nova busca.")
         render_sort_and_price_toolbar()
-        groups = apply_price_filter(list(search_resp.products), st.session_state.filters)
-        sorted_groups = apply_sorting(groups, st.session_state.sort_by)
+        sorted_groups = ordered_products(search_resp)
         render_results_window(search_resp, sorted_groups, applied_budget_brl=applied_budget)
-        render_product_advisor_tools(sorted_groups)
+        if st.session_state.chat_state.references_valid:
+            render_product_advisor_tools(sorted_groups)
 
     render_page_footer()
     process_pending(chat_slot=active_slot)

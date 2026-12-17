@@ -6,7 +6,6 @@ Não executa chamadas ao Google Gemini nem à API da eBay.
 from __future__ import annotations
 
 import ctypes
-import gc
 import importlib.metadata as importlib_metadata
 import importlib.util
 import io
@@ -25,7 +24,7 @@ from typing import Any
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from huggingface_hub import snapshot_download
+from _e5 import release, snapshot
 
 from buscai.api import create_app
 from buscai.config import load_settings
@@ -123,14 +122,14 @@ def real_provider(metrics_bag: dict[str, Any]) -> Iterator[SentenceTransformerEm
     rss_before = _get_rss_mb()
     tracemalloc.start()
     started = time.perf_counter()
-    provider = SentenceTransformerEmbeddingProvider(RECOMMENDED_MODEL_NAME, device="cpu")
+    provider = SentenceTransformerEmbeddingProvider(RECOMMENDED_MODEL_NAME, device="cpu", local_files_only=True)
     provider.ensure_loaded()
     load_seconds = round(time.perf_counter() - started, 3)
     _, peak_bytes = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     rss_after = _get_rss_mb()
 
-    snap_path = Path(snapshot_download(RECOMMENDED_MODEL_NAME, local_files_only=True))
+    snap_path = snapshot()
     disk_size_mb = round(
         sum(p.stat().st_size for p in snap_path.rglob("*") if p.is_file()) / (1024 * 1024),
         2,
@@ -152,8 +151,7 @@ def real_provider(metrics_bag: dict[str, Any]) -> Iterator[SentenceTransformerEm
         "tracemalloc_peak_mb": round(peak_bytes / (1024 * 1024), 2),
     }
     yield provider
-    provider.unload()
-    gc.collect()
+    release(provider)
 
 
 @pytest.fixture(scope="module")
@@ -165,6 +163,7 @@ def test_real_e5_loading_singleton_prefixes_local_dir_and_error_handling(
     real_provider: SentenceTransformerEmbeddingProvider,
     metrics_bag: dict[str, Any],
 ) -> None:
+    real_provider.ensure_loaded()
     assert real_provider.is_loaded() is True
     info = real_provider.info()
     assert info.model_name == RECOMMENDED_MODEL_NAME
@@ -178,25 +177,30 @@ def test_real_e5_loading_singleton_prefixes_local_dir_and_error_handling(
     # Singleton em memória: chamadas subsequentes reutilizam o mesmo objeto carregado.
     first_model = real_provider.ensure_loaded()
     second_model = real_provider.ensure_loaded()
-    assert first_model is second_model
+    singleton_reused = first_model is second_model
+    assert singleton_reused
+    del first_model, second_model
+    vec_hub = real_provider.embed_queries(["notebook Lenovo 16GB RAM"])
+    release(real_provider)
 
     # Carregamento explícito a partir de snapshot local em cache (`local_files_only=True`).
-    snap_path = snapshot_download(RECOMMENDED_MODEL_NAME, local_files_only=True)
+    snap_path = snapshot()
     t0 = time.perf_counter()
     local_provider = SentenceTransformerEmbeddingProvider(
         str(snap_path),
         device="cpu",
         local_files_only=True,
     )
-    local_provider.ensure_loaded()
-    local_load_seconds = round(time.perf_counter() - t0, 3)
-    assert local_provider.info().requires_prefixes is True
-    assert local_provider.info().dimension == 384
+    try:
+        local_provider.ensure_loaded()
+        local_load_seconds = round(time.perf_counter() - t0, 3)
+        assert local_provider.info().requires_prefixes is True
+        assert local_provider.info().dimension == 384
 
-    vec_hub = real_provider.embed_queries(["notebook Lenovo 16GB RAM"])
-    vec_local = local_provider.embed_queries(["notebook Lenovo 16GB RAM"])
-    assert np.allclose(vec_hub, vec_local, atol=1e-5)
-    local_provider.unload()
+        vec_local = local_provider.embed_queries(["notebook Lenovo 16GB RAM"])
+        assert np.allclose(vec_hub, vec_local, atol=1e-5)
+    finally:
+        release(local_provider)
 
     # Tratamento de erro quando modelo não existe localmente.
     missing_provider = SentenceTransformerEmbeddingProvider(
@@ -209,7 +213,7 @@ def test_real_e5_loading_singleton_prefixes_local_dir_and_error_handling(
 
     metrics_bag["local_cache_load"] = {
         "local_load_seconds": local_load_seconds,
-        "singleton_reused": first_model is second_model,
+        "singleton_reused": singleton_reused,
         "hub_vs_local_match": bool(np.allclose(vec_hub, vec_local, atol=1e-5)),
         "missing_model_raised_load_error": True,
     }
@@ -232,6 +236,7 @@ def test_real_e5_vectors_dimensionality_finiteness_norm_consistency_and_prefixes
         "Sony WH-1000XM5 Wireless Noise Cancelling Headphones",
     ]
 
+    real_service.embed_query(queries[0])
     t_q0 = time.perf_counter()
     q_single = real_service.embed_query(queries[0])
     q_single_ms = round((time.perf_counter() - t_q0) * 1000.0, 2)

@@ -236,6 +236,9 @@ def _check_topic_grounding(question: str, context: ProductRAGContext) -> tuple[b
     """Verifica se um tópico técnico sensível perguntado realmente consta no contexto."""
     q_norm = _norm(question)
     corpus = context.combined_corpus_norm()
+    connectors = r"\b(?:hdmi|usb|thunderbolt|displayport|microsd|ethernet|rj45)\b"
+    if set(re.findall(connectors, q_norm)) - set(re.findall(connectors, corpus)):
+        return False, "a conexão perguntada"
     for topic_label, question_triggers, evidence_markers in _SENSITIVE_SPEC_PROBES:
         if any(trig in q_norm for trig in question_triggers):
             has_ev = any(ev in corpus for ev in evidence_markers)

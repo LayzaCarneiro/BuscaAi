@@ -237,8 +237,15 @@ def test_streamlit_apptest_results_rag_and_comparison_panel(monkeypatch: pytest.
     assert "sxs-win" in rendered_after_cmp
 
     # Selecionar o mesmo produto nas duas colunas (opção A == opção B == 0) mostra aviso claro
-    cmp_b_box = [sb for sb in at.selectbox if sb.key == "cmp_b"][0]
-    cmp_b_box.set_value(0)
+    native_selectors = {widget.key: widget for widget in at.selectbox}
+    if "cmp_b" in native_selectors:
+        assert native_selectors["cmp_a"].value == 0
+        assert native_selectors["cmp_b"].value == 1
+        native_selectors["cmp_b"].set_value(0)
+    else:
+        assert at.session_state["cmp_a"]["value"] == "0"
+        assert at.session_state["cmp_b"]["value"] == "1"
+        at.session_state["cmp_b"] = {"value": "0"}
     [btn for btn in at.button if "Comparar" in btn.label][0].click()
     at.run()
     assert not at.exception

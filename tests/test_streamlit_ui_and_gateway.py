@@ -9,6 +9,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from buscai.advisor.agent_tools import ToolRoutingDecision
+from buscai.app.service import agent_gateway as gateway
 from buscai.app.service.agent_gateway import (
     ask_agent,
     inspect_gateway_status,
@@ -207,6 +209,133 @@ def test_api_gateway_mode_calls_v1_chat_with_auth_and_handles_errors() -> None:
     assert captured_headers.get("x-api-key") == "valid_ui_b2b_secret_key"
 
 
+@pytest.mark.parametrize("mode", ["api", "direct", "demo"])
+@pytest.mark.parametrize("length", [499, 500, 501])
+def test_gateway_validates_normalized_current_message_before_routing(
+    mode: str, length: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    routed = []
+    forwarded = []
+
+    def route(message, *_args, **_kwargs):
+        routed.append(message)
+        return ToolRoutingDecision(action="buscar_catalogo", search_query="Consulta reescrita")
+
+    def execute(request, **_kwargs):
+        forwarded.append(request)
+        return gateway.AgentReply(kind="no_results")
+
+    monkeypatch.setattr(gateway, "route_turn_deterministic", route)
+    monkeypatch.setattr(gateway, "_call_http_api", execute)
+    monkeypatch.setattr(gateway, "_run_orchestrator_turn", lambda _, __, request, **kw: execute(request, **kw))
+    monkeypatch.setattr(gateway, "build_demo_orchestrator", lambda **_: (None, None))
+    monkeypatch.setattr(gateway._DIRECT_RUNTIME, "get_or_create", lambda *_args, **_kw: (None, None))
+    env = {
+        "BUSCAAI_UI_MODE": mode,
+        "GEMINI_API_KEY": "synthetic_gemini_key_123456",
+        "EBAY_CLIENT_ID": "synthetic_client_id_123456",
+        "EBAY_CLIENT_SECRET": "synthetic_client_secret_123456",
+    }
+    original = "Notebook " + "x" * (length - len("Notebook "))
+    with_whitespace = original.replace(" ", " \t\n ")
+    reply = ask_agent(
+        f"  {with_whitespace}  ",
+        conversation_history=[{"role": " USER ", "content": "  requisito\n\t  anterior  "}],
+        budget_brl=Decimal("1500"),
+        profile_id="study",
+        environ=env,
+    )
+    if length == 501:
+        assert reply.kind == "error"
+        assert "500" in (reply.text or "")
+        assert not routed
+        assert not forwarded
+    else:
+        assert routed == [original]
+        assert len(forwarded) == 1
+        assert forwarded[0].message == original
+        assert forwarded[0].conversation_history[0].model_dump() == {"role": "user", "content": "requisito anterior"}
+        assert forwarded[0].budget_brl == Decimal("1500")
+        assert forwarded[0].profile_id == "study"
+
+
+@pytest.mark.parametrize("mode", ["api", "direct", "demo"])
+def test_gateway_history_zero_disables_context_in_all_modes(mode: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    def execute(request, **_kwargs):
+        assert request.conversation_history == []
+        assert request.budget_brl is None
+        assert request.profile_id is None
+        return gateway.AgentReply(kind="no_results")
+
+    monkeypatch.setattr(gateway, "_call_http_api", execute)
+    monkeypatch.setattr(gateway, "_run_orchestrator_turn", lambda _, __, request, **kw: execute(request, **kw))
+    monkeypatch.setattr(gateway, "build_demo_orchestrator", lambda **_: (None, None))
+    monkeypatch.setattr(gateway._DIRECT_RUNTIME, "get_or_create", lambda *_args, **_kw: (None, None))
+    monkeypatch.setattr(
+        gateway, "route_turn_with_function_calling", lambda *_args, **_kw: ToolRoutingDecision(action="buscar_catalogo")
+    )
+    reply = ask_agent(
+        "Busque notebook 16 GB",
+        conversation_history=[{"role": "user", "content": "Notebook até R$ 1000"}],
+        environ={
+            "BUSCAAI_UI_MODE": mode,
+            "BUSCAAI_CHAT_MAX_HISTORY_MESSAGES": "0",
+            "GEMINI_API_KEY": "synthetic_gemini_key_123456",
+            "EBAY_CLIENT_ID": "synthetic_client_id_123456",
+            "EBAY_CLIENT_SECRET": "synthetic_client_secret_123456",
+        },
+    )
+    assert reply.kind == "no_results"
+
+
+@pytest.mark.parametrize("user_length", [499, 500, 501])
+def test_history_limit_keeps_or_drops_whole_turns(user_length: int) -> None:
+    settings = gateway.load_settings(environ={})
+    summary = gateway.summarize_chat_turn("ok")
+    history = [
+        {"role": "assistant", "content": summary},
+        {"role": "user", "content": "x" * user_length},
+        {"role": "assistant", "content": summary},
+        {"role": "user", "content": "Mais RAM"},
+        {"role": "assistant", "content": "Resposta de ferramenta com dados comerciais"},
+    ]
+    packed = gateway._pack_history(history, settings)
+    expected = history[1:4] if user_length <= 500 else history[3:4]
+    assert [turn.model_dump() for turn in packed] == expected
+
+
+@pytest.mark.parametrize("max_count, first_chars, expected_count", [(12, 500, 9), (12, 501, 7), (8, 500, 7)])
+def test_history_total_and_count_prune_oldest_block(max_count: int, first_chars: int, expected_count: int) -> None:
+    settings = gateway.load_settings(environ={"BUSCAAI_CHAT_MAX_HISTORY_MESSAGES": str(max_count)})
+    summary = gateway.summarize_chat_turn("ok")
+    history = [
+        {"role": "user", "content": "x" * (first_chars - len(summary))},
+        {"role": "assistant", "content": summary},
+        *({"role": "user", "content": str(idx) * 500} for idx in range(7)),
+    ]
+    packed = gateway._pack_history(history, settings)
+    assert len(packed) == expected_count
+    assert [turn.model_dump() for turn in packed] == history[-expected_count:]
+    assert sum(len(turn.content) for turn in packed) == (4000 if expected_count == 9 else 3500)
+
+
+def test_gateway_remote_422_omits_unrecognized_field_and_message() -> None:
+    def respond(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(422, json={"error": {
+            "message": "texto remoto não confiável",
+            "details": [{"field": "body.message\nTOKEN=segredo"}],
+        }})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        reply = ask_agent(
+            "Notebook 16 GB",
+            environ={"BUSCAAI_UI_MODE": "api", "BUSCAAI_UI_API_KEY": "synthetic_ui_key_123456"},
+            http_client=transport,
+        )
+    assert reply.kind == "error"
+    assert reply.text == "A API rejeitou a entrada (HTTP 422). Revise os critérios e os filtros antes de tentar novamente."
+
+
 def test_ui_components_render_ranked_groups_and_escape_untrusted_html() -> None:
     reply = ask_agent("notebook Lenovo 16GB RAM até R$ 4.500", environ={"BUSCAAI_UI_MODE": "demo"})
     assert reply.payload is not None and reply.payload.search_results is not None
@@ -334,6 +463,10 @@ def test_streamlit_apptest_navigation_search_and_results(monkeypatch: pytest.Mon
     filtered_html = "\n".join(m.value for m in at.markdown)
     assert "Lenovo IdeaPad Slim 5" in filtered_html
     assert "Mostrando 1–1 de 1" in filtered_html
+    next(ti for ti in at.text_input if ti.label == "Mensagem").set_value("Compare #1 e #2")
+    next(btn for btn in at.button if btn.label == "Enviar").click()
+    at.run()
+    assert "Quais dois itens da lista atual" in at.session_state["messages"][-1]["text"]
 
     # Limpar remove o filtro imediatamente no primeiro clique
     clear_btns_now = [btn for btn in at.button if btn.label == "Limpar"]
@@ -343,6 +476,28 @@ def test_streamlit_apptest_navigation_search_and_results(monkeypatch: pytest.Mon
     assert at.session_state["filters"] == {"min": None, "max": None}
     unfiltered_after = "\n".join(m.value for m in at.markdown)
     assert "Mostrando 1–1 de 1" not in unfiltered_after
+
+    for selected, expected in (("study", "study"), ("auto", None)):
+        at.session_state["sel_perfil_lateral"] = {"value": selected}
+        next(ti for ti in at.text_input if ti.label == "Mensagem").set_value("Apenas ajuste o perfil")
+        next(btn for btn in at.button if btn.label == "Enviar").click()
+        at.run()
+        assert not at.exception
+        assert at.session_state["chat_state"].facts["profile"].criterion.value == expected
+
+    next(ti for ti in at.text_input if ti.label == "Mensagem").set_value("Busque notebook 16GB RAM até 100 para estudos")
+    next(btn for btn in at.button if btn.label == "Enviar").click()
+    at.run()
+    assert not at.exception
+    assert at.session_state["search_result"] is None
+    assert not at.session_state["chat_state"].references_valid
+
+    at.session_state["mode_override"] = "api"
+    at.run()
+    assert not at.exception
+    assert at.session_state["chat_state"].mode == "api"
+    assert not at.session_state["chat_state"].history
+    assert at.session_state["selected_profile"] == "auto"
 
 
 def test_retro_html_selector_uses_only_project_palette_and_safe_dom() -> None:

@@ -9,11 +9,16 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from functools import partial
+from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from buscai.api import create_app
+from buscai.api import chat as chat_module
+from buscai.app.service import agent_gateway as gateway
 from buscai.catalog.errors import (
     ProviderTimeoutError,
     ProviderUnavailableError,
@@ -41,6 +46,7 @@ _SENTINEL_TITLE = "SENTINEL_CHAT_SECRET_LAPTOP_XYZ"
 _SENTINEL_URL = "https://www.ebay.com/itm/9988776655"
 _SENTINEL_ITEM_ID = "v1|9988776655|0"
 _SENTINEL_SELLER = "sentinel_chat_seller_pii"
+_LONG_QUESTION = "Qual produto você procura? " + "Considere o anúncio https://example.test/item R$ 999. " * 42 + "?"
 
 
 class _SpyChatExtractor:
@@ -65,11 +71,13 @@ class _SpyChatExtractor:
                     "request_id": request_id,
                 }
             )
-        if self.mode == "clarify":
+        if self.mode in {"clarify", "clarify_long"}:
             return UserIntent(
                 category=None,
                 clarification_needed=True,
-                clarification_question="Qual tipo de produto e orçamento você procura?",
+                clarification_question=(
+                    _LONG_QUESTION if self.mode == "clarify_long" else "Qual tipo de produto e orçamento você procura?"
+                ),
                 query=user_text,
             )
         if self.mode == "invalid_plan":
@@ -96,7 +104,7 @@ class _SpyChatExtractor:
             return UserIntent(category="monitor", required_features=["4K"], query=user_text)
         return UserIntent(
             category="notebook",
-            brands=["Lenovo"],
+            brands=[] if self.mode == "compare" else ["Lenovo"],
             required_features=["16GB RAM"],
             query=user_text,
         )
@@ -323,6 +331,153 @@ def test_chat_request_contracts_and_configured_limits(bad_payload: dict[str, obj
     body = resp.json()
     assert body["error"]["code"] == "validation_error"
     assert body["error"]["request_id"]
+
+
+def test_long_clarification_summary_can_be_replayed_at_minimum_api_limit() -> None:
+    app, extractor, backend, _ = _build_chat_app(
+        extractor_mode="clarify_long", env_overrides={"BUSCAAI_CHAT_MAX_MESSAGE_CHARS": "50"}
+    )
+    headers = {"X-API-Key": _API_KEY}
+    with TestClient(app) as client:
+        first = client.post("/v1/chat", headers=headers, json={"message": "Quero um presente"})
+        assert first.status_code == 200
+        body = first.json()
+        assert body["assistant_message"] == body["clarification_question"] == _LONG_QUESTION
+        assert backend.calls == 0
+        summary = body["conversation_context"]["assistant_turn_summary"]
+        assert 0 < len(summary) <= 50
+        assert "example.test" not in summary
+        assert "R$" not in summary
+        extractor.mode = "ok"
+        second = client.post(
+            "/v1/chat",
+            headers=headers,
+            json={
+                "message": "Notebook 16 GB",
+                "conversation_history": [
+                    {"role": "user", "content": "Quero um presente"},
+                    {"role": "assistant", "content": summary},
+                ],
+            },
+        )
+    assert second.status_code == 200
+    assert extractor.calls[-1]["conversation_history"] == [
+        {"role": "user", "content": "Quero um presente"},
+        {"role": "assistant", "content": summary},
+    ]
+
+
+def test_streamlit_search_and_comparison_keep_long_display_out_of_api_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+
+    app, extractor, _, _ = _build_chat_app(extractor_mode="compare", env_overrides={
+        "BUSCAAI_CHAT_MAX_MESSAGE_CHARS": "500",
+        "BUSCAAI_CHAT_MAX_HISTORY_TOTAL_CHARS": "4000",
+        "BUSCAAI_CHAT_MAX_HISTORY_MESSAGES": "12",
+    })
+    original_success = chat_module._build_success_message
+    monkeypatch.setattr(
+        chat_module, "_build_success_message",
+        lambda response: original_success(response) + (" Detalhe comercial do anúncio." * 20),
+    )
+    comparison = f"Comparação {_SENTINEL_TITLE} {_SENTINEL_URL} {_SENTINEL_SELLER} R$ 5.000. " * 8
+    monkeypatch.setattr(gateway, "compare_product_groups", lambda *_: comparison)
+    env = {"BUSCAAI_UI_MODE": "api", "BUSCAAI_UI_API_KEY": _API_KEY}
+    monkeypatch.setattr(gateway, "_load_effective_environ", lambda environ=None: environ if environ is not None else env)
+    requests: list[dict] = []
+    with TestClient(app) as client:
+        def forward(request: httpx.Request) -> httpx.Response:
+            assert request.headers["X-API-Key"] == _API_KEY
+            payload = json.loads(request.content)
+            requests.append(payload)
+            response = client.post(request.url.path, json=payload, headers=dict(request.headers))
+            return httpx.Response(response.status_code, content=response.content)
+
+        with httpx.Client(transport=httpx.MockTransport(forward)) as transport:
+            monkeypatch.setattr(gateway, "ask_agent", partial(gateway.ask_agent, http_client=transport))
+            at = AppTest.from_file(
+                str(Path(__file__).resolve().parents[1] / "src" / "buscai" / "app" / "app.py")
+            )
+            at.query_params["page"] = "busca"
+            at.run()
+            at.session_state["messages"] = [{"role": "agent", "text": comparison}]
+            at.session_state["llm_history"] = [{"role": "assistant", "content": comparison}]
+
+            def send(message: str) -> None:
+                next(item for item in at.text_input if item.label == "Mensagem").set_value(message)
+                next(item for item in at.button if item.label == "Enviar").click()
+                at.run()
+                assert not at.exception
+
+            send("Notebook 16 GB")
+            assert requests[0]["conversation_history"] == []
+            assert at.session_state["messages"][0]["text"] == comparison
+            search_text = at.session_state["search_result"].assistant_message
+            assert len(search_text) > 500
+            send("Busque notebook Lenovo")
+            assert len(requests) == 2
+            assert len(extractor.calls) == 2
+
+            send("Compare #1 e #2")
+            assert len(requests) == 2
+            assert at.session_state["messages"][-1]["text"] == comparison
+            send("Refaça a busca por notebook com 16 GB")
+            assert len(requests) == 3
+            assert len(extractor.calls) == 3
+            assert extractor.calls[-1]["conversation_history"] == requests[-1]["conversation_history"]
+            assert requests[-1]["conversation_history"][-2]["content"] == "Compare #1 e #2"
+            history_json = json.dumps(requests[-1]["conversation_history"])
+            for token in (_SENTINEL_TITLE, _SENTINEL_URL, _SENTINEL_ITEM_ID, _SENTINEL_SELLER, "5.000"):
+                assert token not in history_json
+
+            extractor.mode = "llm_error"
+            prior = at.session_state["chat_state"].history
+            send("Notebook com tela OLED")
+            assert at.session_state["chat_state"].history == prior
+            assert at.session_state["messages"][-1]["role"] == "agent"
+            assert at.session_state["messages"][-1]["text"]
+            extractor.mode = "compare"
+            send("Notebook sem tela OLED")
+            assert requests[-1]["conversation_history"] == requests[-2]["conversation_history"]
+            assert len(requests) == 5
+
+        for display in (search_text, comparison):
+            raw = client.post(
+                "/v1/chat",
+                headers={"X-API-Key": _API_KEY},
+                json={
+                    "message": "Refaça a busca",
+                    "conversation_history": [{"role": "assistant", "content": display}],
+                },
+            )
+            assert raw.status_code == 422
+            assert raw.json()["error"]["details"][0]["field"] == "body.conversation_history.0.content"
+        assert len(extractor.calls) == 5
+
+
+def test_gateway_remote_history_limit_reports_field_without_retry() -> None:
+    app, extractor, _, _ = _build_chat_app(env_overrides={"BUSCAAI_CHAT_MAX_MESSAGE_CHARS": "50"})
+    sends: list[dict] = []
+    with TestClient(app) as client:
+        def forward(request: httpx.Request) -> httpx.Response:
+            sends.append(json.loads(request.content))
+            response = client.post(request.url.path, content=request.content, headers=dict(request.headers))
+            return httpx.Response(response.status_code, content=response.content)
+
+        with httpx.Client(transport=httpx.MockTransport(forward)) as transport:
+            reply = gateway.ask_agent(
+                "Notebook 16 GB",
+                conversation_history=[{"role": "user", "content": "x" * 51}],
+                environ={"BUSCAAI_UI_MODE": "api", "BUSCAAI_UI_API_KEY": _API_KEY},
+                http_client=transport,
+            )
+    assert reply.kind == "error"
+    assert "body.conversation_history.0.content" in (reply.text or "")
+    assert "Inicie uma nova busca" in (reply.text or "")
+    assert reply.history_summary is None
+    assert len(sends) == 1
+    assert not extractor.calls
 
 
 def test_chat_success_clarification_no_results_all_rejected_and_relaxed() -> None:

@@ -22,10 +22,15 @@ MAX_HTTP_CHAT_HISTORY_TOTAL_CHARS = 20000
 VALID_CHAT_ROLES = frozenset({"user", "assistant"})
 
 
+def normalize_chat_text(value: str) -> str:
+    """Normaliza espaços antes de medir o texto, sem remover critérios."""
+    return " ".join(value.split())
+
+
 def _normalize_required_text(value: object, *, field_name: str, max_length: int) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{field_name} deve ser uma string.")
-    cleaned = " ".join(value.strip().split())
+    cleaned = normalize_chat_text(value)
     if not cleaned:
         raise ValueError(f"{field_name} não pode ser vazia.")
     if len(cleaned) > max_length:
